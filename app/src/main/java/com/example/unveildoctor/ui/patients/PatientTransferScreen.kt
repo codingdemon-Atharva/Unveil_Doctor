@@ -28,13 +28,13 @@ fun PatientTransferScreen(
     val transferredData by viewModel.transferredData.collectAsState()
 
     LaunchedEffect(Unit) {
-        viewModel.startTransfer()
+        viewModel.startTransfer(listOf("profile", "conditions", "history", "medications", "allergies", "health_records", "journal", "consultations"))
     }
 
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Secure Patient Data Transfer", color = Color.White) },
+                title = { Text("Secure Patient Records", color = Color.White) },
                 navigationIcon = {
                     TextButton(onClick = onBack) {
                         Text("Back", color = UnveilCyan)
@@ -52,7 +52,7 @@ fun PatientTransferScreen(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            // Transfer Progress Card
+            // Transfer Progress & Performance Metrics Card
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 colors = CardDefaults.cardColors(containerColor = UnveilSurface)
@@ -68,32 +68,50 @@ fun PatientTransferScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("Transfer Status: ${transferProgress.statusMessage}", fontWeight = FontWeight.Bold, color = Color.White)
-                        Text("${transferProgress.progressPercent.toInt()}%", color = UnveilCyan, fontWeight = FontWeight.Bold)
+                        Text(
+                            text = if (transferProgress.hasError) "Error: ${transferProgress.statusMessage}" else "Status: ${transferProgress.statusMessage}",
+                            fontWeight = FontWeight.Bold,
+                            color = if (transferProgress.hasError) Color.Red else Color.White,
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                        Text("${transferProgress.progressPercent.toInt()}%", color = if (transferProgress.hasError) Color.Red else UnveilCyan, fontWeight = FontWeight.Bold)
                     }
                     LinearProgressIndicator(
                         progress = { transferProgress.progressPercent / 100f },
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(8.dp),
-                        color = UnveilCyan,
+                        color = if (transferProgress.hasError) Color.Red else UnveilCyan,
                         trackColor = UnveilPrimaryNavy
                     )
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Text("Chunk ${transferProgress.currentChunk} of ${transferProgress.totalChunks}", style = MaterialTheme.typography.bodySmall, color = UnveilLightText)
-                        if (connectionState is BluetoothConnectionState.Transferring) {
+                        Text("Chunks Received: ${transferProgress.currentChunk} / ${transferProgress.totalChunks}", style = MaterialTheme.typography.bodySmall, color = UnveilLightText)
+                        Text("Total Bytes: ${transferProgress.totalBytesReceived} B", style = MaterialTheme.typography.bodySmall, color = UnveilLightText)
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text("Speed: ${transferProgress.transferSpeedBytesPerSec.toInt()} B/s", style = MaterialTheme.typography.bodySmall, color = UnveilLightText)
+                        Text("ETA: ${transferProgress.estimatedRemainingSeconds}s", style = MaterialTheme.typography.bodySmall, color = UnveilLightText)
+                    }
+                    if (connectionState is BluetoothConnectionState.Transferring || transferProgress.hasError) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End
+                        ) {
                             TextButton(onClick = { viewModel.cancelTransfer() }) {
-                                Text("Cancel", color = Color.Red)
+                                Text("Cancel / Retry", color = Color.Red)
                             }
                         }
                     }
                 }
             }
 
-            // Transferred Data Display (Separated & Temporary Session Storage)
+            // Transferred Data Display
             if (transferredData == null) {
                 Box(
                     modifier = Modifier
@@ -103,7 +121,7 @@ fun PatientTransferScreen(
                 ) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         CircularProgressIndicator(color = UnveilCyan)
-                        Text("Awaiting secure encrypted payload...", color = UnveilLightText)
+                        Text("Receiving and validating actual patient records...", color = UnveilLightText)
                     }
                 }
             } else {
@@ -125,29 +143,93 @@ fun PatientTransferScreen(
                         ) {
                             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Text("Session Reference: ${data.sessionRef}", fontWeight = FontWeight.Bold, color = UnveilCyan)
-                                Text("Timestamp: $formattedDate", style = MaterialTheme.typography.bodySmall, color = UnveilLightText)
+                                Text("Received & Validated At: $formattedDate", style = MaterialTheme.typography.bodySmall, color = UnveilLightText)
                                 Text("Storage: Temporary Session Storage (Privacy Protected)", style = MaterialTheme.typography.bodySmall, color = UnveilGreen)
                             }
                         }
                     }
 
-                    // 1. Patient-Reported Information
+                    // 1. Patient Profile
                     item {
                         CategorySectionCard(
-                            title = "1. Patient-Reported Information",
+                            title = "Patient Profile",
+                            items = data.patientProfile.map { "${it.key}: ${it.value}" }
+                        )
+                    }
+
+                    // 2. Medical Conditions
+                    item {
+                        CategorySectionCard(
+                            title = "Medical Conditions",
+                            items = data.medicalConditions
+                        )
+                    }
+
+                    // 3. Medical History
+                    item {
+                        CategorySectionCard(
+                            title = "Medical History",
+                            items = data.medicalHistory
+                        )
+                    }
+
+                    // 4. Medications
+                    item {
+                        CategorySectionCard(
+                            title = "Medications",
+                            items = data.medications
+                        )
+                    }
+
+                    // 5. Allergies
+                    item {
+                        CategorySectionCard(
+                            title = "Allergies",
+                            items = data.allergies
+                        )
+                    }
+
+                    // 6. Health Reports & Records
+                    item {
+                        CategorySectionCard(
+                            title = "Health Reports & Records",
+                            items = data.healthRecords
+                        )
+                    }
+
+                    // 7. Approved Journal Entries
+                    item {
+                        CategorySectionCard(
+                            title = "Approved Journal Entries",
+                            items = data.approvedJournalEntries
+                        )
+                    }
+
+                    // 8. Previous Consultations
+                    item {
+                        CategorySectionCard(
+                            title = "Previous Consultations",
+                            items = data.previousConsultations
+                        )
+                    }
+
+                    // 9. Patient-Reported Information
+                    item {
+                        CategorySectionCard(
+                            title = "Patient-Reported Information",
                             items = data.patientReportedInfo.map { "${it.key}: ${it.value}" }
                         )
                     }
 
-                    // 2. Existing Medical Records
+                    // 10. Existing Medical Records
                     item {
                         CategorySectionCard(
-                            title = "2. Existing Medical Records",
-                            items = data.existingMedicalRecords + data.medications + data.allergies
+                            title = "Existing Medical Records",
+                            items = data.existingMedicalRecords
                         )
                     }
 
-                    // 3. AI-Generated Observations (Explicitly distinguished)
+                    // 11. AI-Generated Observations (Explicitly distinguished)
                     item {
                         Card(
                             modifier = Modifier.fillMaxWidth(),
@@ -156,7 +238,7 @@ fun PatientTransferScreen(
                             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Icon(Icons.Default.Warning, contentDescription = null, tint = Color(0xFFFFB300))
-                                    Text("3. AI-Generated Observations", fontWeight = FontWeight.Bold, color = Color(0xFFFFB300))
+                                    Text("AI-Generated Observations", fontWeight = FontWeight.Bold, color = Color(0xFFFFB300))
                                 }
                                 Text("Note: AI-generated observations are assistive insights and do NOT represent confirmed medical facts.", style = MaterialTheme.typography.bodySmall, color = Color.White)
                                 data.aiGeneratedObservations.forEach { obs ->
@@ -166,11 +248,11 @@ fun PatientTransferScreen(
                         }
                     }
 
-                    // 4. Doctor-Entered Notes
+                    // 12. Doctor-Entered Notes
                     item {
                         CategorySectionCard(
-                            title = "4. Doctor-Entered Notes",
-                            items = data.doctorEnteredNotes.ifEmpty { listOf("No doctor-entered notes in this transfer session.") }
+                            title = "Doctor-Entered Notes",
+                            items = data.doctorEnteredNotes.ifEmpty { listOf("No doctor-entered notes in this session.") }
                         )
                     }
                 }
@@ -194,7 +276,7 @@ fun CategorySectionCard(title: String, items: List<String>) {
             Text(text = title, fontWeight = FontWeight.Bold, color = UnveilCyan, style = MaterialTheme.typography.titleMedium)
             HorizontalDivider(color = UnveilPrimaryNavy)
             if (items.isEmpty()) {
-                Text("None provided", color = UnveilLightText, style = MaterialTheme.typography.bodyMedium)
+                Text("None available / Not provided", color = UnveilLightText, style = MaterialTheme.typography.bodyMedium)
             } else {
                 items.forEach { item ->
                     Text(text = "• $item", color = Color.White, style = MaterialTheme.typography.bodyMedium)

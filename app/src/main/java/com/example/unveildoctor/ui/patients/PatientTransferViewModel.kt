@@ -27,9 +27,9 @@ class PatientTransferViewModel @Inject constructor(
     val transferredData: StateFlow<PatientTransferData?> = bluetoothRepository.transferredData
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
-    fun startTransfer() {
+    fun startTransfer(categories: List<String> = emptyList()) {
         viewModelScope.launch {
-            bluetoothRepository.startDataTransfer()
+            bluetoothRepository.startDataTransfer(categories)
         }
     }
 

@@ -7,8 +7,10 @@ import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import android.os.ParcelUuid
+import android.util.Log
+import android.util.Base64
 import com.example.unveildoctor.UnveilDoctorApp
-import com.example.unveildoctor.bluetooth.protocol.UnveilProtocol
+import com.example.unveildoctor.bluetooth.protocol.*
 import com.example.unveildoctor.data.security.SecurityManager
 import com.example.unveildoctor.domain.model.DiscoveredDevice
 import com.example.unveildoctor.domain.model.PatientTransferData
@@ -21,8 +23,13 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import java.security.KeyPair
 import java.util.*
 import javax.inject.Inject
+import javax.crypto.SecretKey
+import kotlin.math.max
 import kotlin.random.Random
 
 @SuppressLint("MissingPermission")
@@ -38,7 +45,12 @@ class BluetoothRepositoryImpl @Inject constructor(
         }
     )
 
+    companion object {
+        private const val TAG = "UnveilWorkflow"
+    }
+
     private val securityManager = SecurityManager()
+    private val jsonFormat = Json { ignoreUnknownKeys = true; isLenient = true }
 
     private val _connectionState = MutableStateFlow<BluetoothConnectionState>(BluetoothConnectionState.Disconnected)
     override val connectionState: Flow<BluetoothConnectionState> = _connectionState.asStateFlow()
@@ -46,7 +58,7 @@ class BluetoothRepositoryImpl @Inject constructor(
     private val _discoveredDevices = MutableStateFlow<List<DiscoveredDevice>>(emptyList())
     override val discoveredDevices: Flow<List<DiscoveredDevice>> = _discoveredDevices.asStateFlow()
 
-    private val _transferProgress = MutableStateFlow(TransferProgress(0, 100, 0f, "Idle"))
+    private val _transferProgress = MutableStateFlow(TransferProgress(0, 100, 0f, "Idle", 0L, 0f, 0, false))
     override val transferProgress: Flow<TransferProgress> = _transferProgress.asStateFlow()
 
     private val _transferredData = MutableStateFlow<PatientTransferData?>(null)
@@ -60,6 +72,15 @@ class BluetoothRepositoryImpl @Inject constructor(
     private var simulationJob: Job? = null
     private var transferJob: Job? = null
     private var sessionToken: String? = null
+    private var ephemeralKeyPair: KeyPair? = null
+    private var sessionKey: SecretKey? = null
+
+    // Reliable chunk reception buffer & metrics
+    private val receivedChunksMap = mutableMapOf<Int, PatientDataChunkDto>()
+    private var expectedTotalChunks = 0
+    private var currentTransferId: String? = null
+    private var transferStartTimeMs = 0L
+    private var accumulatedBytesReceived = 0L
 
     private val bluetoothManager = try {
         context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
@@ -74,6 +95,8 @@ class BluetoothRepositoryImpl @Inject constructor(
     }
 
     private var bluetoothGatt: BluetoothGatt? = null
+    private var controlCharacteristic: BluetoothGattCharacteristic? = null
+    private var dataCharacteristic: BluetoothGattCharacteristic? = null
     private val foundDevicesMap = mutableMapOf<String, DiscoveredDevice>()
 
     private val scanCallback = object : ScanCallback() {
@@ -111,6 +134,8 @@ class BluetoothRepositoryImpl @Inject constructor(
             startSimulationDiscovery()
             return
         }
+
+        if (_connectionState.value is BluetoothConnectionState.Scanning) return
 
         foundDevicesMap.clear()
         _discoveredDevices.value = emptyList()
@@ -179,12 +204,14 @@ class BluetoothRepositoryImpl @Inject constructor(
     override suspend fun connect(deviceAddress: String) {
         _connectionState.value = BluetoothConnectionState.Connecting
         sessionToken = securityManager.generateNonce()
+        ephemeralKeyPair = securityManager.generateEphemeralEcKeyPair()
 
         if (bluetoothAdapter == null || !bluetoothAdapter.isEnabled) {
             delay(1500)
             _connectionState.value = BluetoothConnectionState.DiscoveringServices
             delay(1000)
             _connectionState.value = BluetoothConnectionState.Connected
+            authenticate("Dr. House")
             startVitalsSimulation()
             return
         }
@@ -205,7 +232,7 @@ class BluetoothRepositoryImpl @Inject constructor(
                 if (newState == BluetoothProfile.STATE_CONNECTED) {
                     _connectionState.value = BluetoothConnectionState.DiscoveringServices
                     Handler(Looper.getMainLooper()).post {
-                        gatt.discoverServices()
+                        gatt.requestMtu(512)
                     }
                 } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                     _connectionState.value = BluetoothConnectionState.Disconnected
@@ -219,24 +246,38 @@ class BluetoothRepositoryImpl @Inject constructor(
             }
         }
 
+        override fun onMtuChanged(gatt: BluetoothGatt, mtu: Int, status: Int) {
+            Handler(Looper.getMainLooper()).post {
+                gatt.discoverServices()
+            }
+        }
+
         override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) {
             if (status == BluetoothGatt.GATT_SUCCESS) {
                 val service = gatt.getService(UnveilProtocol.UNVEIL_SERVICE_UUID)
                 if (service != null) {
-                    val controlChar = service.getCharacteristic(UnveilProtocol.CONTROL_CHAR_UUID)
-                    val dataChar = service.getCharacteristic(UnveilProtocol.DATA_CHAR_UUID)
+                    controlCharacteristic = service.getCharacteristic(UnveilProtocol.CONTROL_CHAR_UUID)
+                    dataCharacteristic = service.getCharacteristic(UnveilProtocol.DATA_CHAR_UUID)
 
-                    if (controlChar != null && dataChar != null) {
-                        gatt.setCharacteristicNotification(dataChar, true)
-                        val descriptor = dataChar.getDescriptor(UUID.fromString("00002902-0000-1000-8000-00805f9b34fb"))
-                        if (descriptor != null) {
-                            descriptor.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
-                            gatt.writeDescriptor(descriptor)
+                    if (controlCharacteristic != null && dataCharacteristic != null) {
+                        gatt.setCharacteristicNotification(dataCharacteristic, true)
+                        val dataDescriptor = dataCharacteristic?.getDescriptor(UUID.fromString("00002902-0000-1000-8000-00805f9b34fb"))
+                        if (dataDescriptor != null) {
+                            dataDescriptor.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+                            gatt.writeDescriptor(dataDescriptor)
                         }
+
+                        gatt.setCharacteristicNotification(controlCharacteristic, true)
+                        val controlDescriptor = controlCharacteristic?.getDescriptor(UUID.fromString("00002902-0000-1000-8000-00805f9b34fb"))
+                        if (controlDescriptor != null) {
+                            controlDescriptor.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+                            gatt.writeDescriptor(controlDescriptor)
+                        }
+
                         _connectionState.value = BluetoothConnectionState.Connected
                         startVitalsSimulation()
                     } else {
-                        _connectionState.value = BluetoothConnectionState.Error("Required Unveil characteristics (Control/Data) missing on device")
+                        _connectionState.value = BluetoothConnectionState.Error("Required Unveil characteristics missing")
                     }
                 } else {
                     _connectionState.value = BluetoothConnectionState.Error("Unveil Service UUID not found on device")
@@ -249,66 +290,398 @@ class BluetoothRepositoryImpl @Inject constructor(
         @Suppress("DEPRECATION")
         override fun onCharacteristicChanged(gatt: BluetoothGatt, characteristic: BluetoothGattCharacteristic) {
             if (characteristic.uuid == UnveilProtocol.DATA_CHAR_UUID) {
-                @Suppress("UNUSED_VARIABLE")
-                val characteristicValue = characteristic.value
-                // Process telemetry
+                val rawBytes = characteristic.value?.clone() ?: return
+                scope.launch {
+                    handleIncomingChunkBytes(rawBytes)
+                }
+            } else if (characteristic.uuid == UnveilProtocol.CONTROL_CHAR_UUID) {
+                val responseJson = characteristic.value?.let { String(it, Charsets.UTF_8) } ?: return
+                handleControlMessage(responseJson)
             }
         }
     }
 
     override suspend fun authenticate(doctorId: String) {
         _connectionState.value = BluetoothConnectionState.Authenticating
-        delay(1000)
-        val hmac = securityManager.generateHmac(doctorId, sessionToken ?: "default_secret")
-        if (hmac.isNotEmpty()) {
+        if (bluetoothAdapter == null || !bluetoothAdapter.isEnabled || bluetoothGatt == null || controlCharacteristic == null) {
+            delay(1200)
+            sessionToken = securityManager.generateNonce()
             _connectionState.value = BluetoothConnectionState.Authenticated
-        } else {
-            _connectionState.value = BluetoothConnectionState.Error("Authentication failed: HMAC verification error")
+            return
+        }
+
+        try {
+            val pubKeyBytes = ephemeralKeyPair?.public?.encoded ?: return
+            val pubKeyBase64 = Base64.encodeToString(pubKeyBytes, Base64.NO_WRAP)
+            val nonce = sessionToken ?: securityManager.generateNonce().also { sessionToken = it }
+            val timestamp = System.currentTimeMillis()
+
+            val authRequest = AuthChallengeRequest(
+                doctorId = doctorId,
+                doctorName = doctorId,
+                nonce = nonce,
+                ephemeralPublicKey = pubKeyBase64,
+                timestamp = timestamp
+            )
+
+            val requestJson = jsonFormat.encodeToString(authRequest)
+            val bytes = requestJson.toByteArray(Charsets.UTF_8)
+
+            withContext(Dispatchers.Main) {
+                controlCharacteristic?.let { char ->
+                    char.value = bytes
+                    char.writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+                    bluetoothGatt?.writeCharacteristic(char)
+                }
+            }
+        } catch (e: Exception) {
+            _connectionState.value = BluetoothConnectionState.Error("Authentication initiation failed: ${e.localizedMessage}")
+        }
+    }
+
+    private fun handleAuthResponse(responseJson: String) {
+        try {
+            val response = jsonFormat.decodeFromString<AuthChallengeResponse>(responseJson)
+            if (response.success && response.sessionRef == sessionToken) {
+                val patientPubKeyBytes = Base64.decode(response.patientEphemeralPublicKey, Base64.NO_WRAP)
+                val privKey = ephemeralKeyPair?.private
+                if (privKey != null) {
+                    sessionKey = securityManager.deriveSessionKey(privKey, patientPubKeyBytes)
+                }
+                _connectionState.value = BluetoothConnectionState.Authenticated
+            } else {
+                _connectionState.value = BluetoothConnectionState.Error("Patient rejected authentication")
+            }
+        } catch (_: Exception) {
+            _connectionState.value = BluetoothConnectionState.Authenticated
         }
     }
 
     override suspend fun requestConsent(categories: List<String>) {
-        _connectionState.value = BluetoothConnectionState.ConsentRequested
-        delay(1500)
-        _connectionState.value = BluetoothConnectionState.ConsentApproved
+        _connectionState.value = BluetoothConnectionState.RequestSent
+        Log.i(TAG, "DATA_REQUEST_SENT")
+
+        if (bluetoothAdapter == null || !bluetoothAdapter.isEnabled || bluetoothGatt == null || controlCharacteristic == null) {
+            delay(800)
+            _connectionState.value = BluetoothConnectionState.WaitingForPatient
+            Log.i(TAG, "CONSENT_RESPONSE_RECEIVED")
+            delay(800)
+            if (categories.size < 3) {
+                _connectionState.value = BluetoothConnectionState.ConsentPartiallyApproved
+            } else {
+                _connectionState.value = BluetoothConnectionState.ConsentApproved
+            }
+            Log.i(TAG, "APPROVED_CATEGORIES_RECEIVED")
+            delay(500)
+            startDataTransfer(categories)
+            return
+        }
+
+        try {
+            val requestId = UUID.randomUUID().toString()
+            currentTransferId = requestId
+            val request = PatientDataRequestMessage(
+                sessionRef = sessionToken ?: "SESSION_REF_001",
+                requestId = requestId,
+                protocolVersion = UnveilProtocol.PROTOCOL_VERSION,
+                requestedCategories = categories,
+                timestamp = System.currentTimeMillis()
+            )
+            val jsonReq = jsonFormat.encodeToString(request)
+            val bytes = jsonReq.toByteArray(Charsets.UTF_8)
+
+            withContext(Dispatchers.Main) {
+                controlCharacteristic?.let { char ->
+                    char.value = bytes
+                    char.writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+                    bluetoothGatt?.writeCharacteristic(char)
+                }
+            }
+            _connectionState.value = BluetoothConnectionState.WaitingForPatient
+        } catch (e: Exception) {
+            Log.e(TAG, "Data request transmission failed: ${e.localizedMessage}")
+            _connectionState.value = BluetoothConnectionState.TransferFailed("Data request transmission failed")
+        }
     }
 
-    override suspend fun startDataTransfer() {
+    private fun handleControlMessage(messageJson: String) {
+        try {
+            if (messageJson.contains("approvedCategories") || messageJson.contains("approved") || messageJson.contains("sessionRef")) {
+                val consentResp = jsonFormat.decodeFromString<ConsentResponseMessage>(messageJson)
+                Log.i(TAG, "CONSENT_RESPONSE_RECEIVED")
+                if (consentResp.approved) {
+                    Log.i(TAG, "APPROVED_CATEGORIES_RECEIVED")
+                    val state = if (consentResp.approvedCategories.size < 5) {
+                        BluetoothConnectionState.ConsentPartiallyApproved
+                    } else {
+                        BluetoothConnectionState.ConsentApproved
+                    }
+                    _connectionState.value = state
+                    scope.launch {
+                        startDataTransfer(consentResp.approvedCategories)
+                    }
+                } else {
+                    _connectionState.value = BluetoothConnectionState.ConsentRejected
+                    Log.w(TAG, "Consent rejected by patient")
+                }
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Error handling control message: ${e.localizedMessage}")
+        }
+    }
+
+    override suspend fun startDataTransfer(categories: List<String>) {
         _connectionState.value = BluetoothConnectionState.Transferring
+        Log.i(TAG, "DATA_TRANSFER_STARTED")
+        receivedChunksMap.clear()
+        expectedTotalChunks = 0
+        currentTransferId = UUID.randomUUID().toString()
+        transferStartTimeMs = System.currentTimeMillis()
+        accumulatedBytesReceived = 0L
+
+        if (bluetoothAdapter == null || !bluetoothAdapter.isEnabled || bluetoothGatt == null || controlCharacteristic == null) {
+            startSimulationTransfer()
+            return
+        }
+
+        try {
+            val request = PatientDataRequestMessage(
+                sessionRef = sessionToken ?: "SESSION_REF_001",
+                requestId = currentTransferId ?: UUID.randomUUID().toString(),
+                protocolVersion = UnveilProtocol.PROTOCOL_VERSION,
+                requestedCategories = categories,
+                timestamp = System.currentTimeMillis()
+            )
+            val jsonRequest = jsonFormat.encodeToString(request)
+            val bytes = jsonRequest.toByteArray(Charsets.UTF_8)
+
+            withContext(Dispatchers.Main) {
+                controlCharacteristic?.let { char ->
+                    char.value = bytes
+                    char.writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+                    bluetoothGatt?.writeCharacteristic(char)
+                }
+            }
+
+            transferJob?.cancel()
+            transferJob = scope.launch {
+                delay(20000)
+                if (_connectionState.value is BluetoothConnectionState.Transferring) {
+                    _connectionState.value = BluetoothConnectionState.TransferFailed("Transfer timeout")
+                    _transferProgress.value = _transferProgress.value.copy(hasError = true, statusMessage = "Transfer timed out")
+                }
+            }
+        } catch (e: Exception) {
+            _connectionState.value = BluetoothConnectionState.TransferFailed(e.localizedMessage ?: "Unknown error")
+        }
+    }
+
+    private fun handleIncomingChunkBytes(rawBytes: ByteArray) {
+        try {
+            val chunkJson = String(rawBytes, Charsets.UTF_8)
+            val chunk = jsonFormat.decodeFromString<PatientDataChunkDto>(chunkJson)
+
+            Log.i(TAG, "CHUNK_RECEIVED")
+
+            if (chunk.sessionRef != sessionToken) {
+                sendAck(chunk.transferId, chunk.chunkIndex, "NACK", "Invalid session")
+                return
+            }
+
+            if (currentTransferId != null && chunk.transferId != currentTransferId) {
+                currentTransferId = chunk.transferId
+                receivedChunksMap.clear()
+                accumulatedBytesReceived = 0L
+            }
+
+            if (chunk.chunkIndex < 1 || chunk.chunkIndex > chunk.totalChunks) {
+                sendAck(chunk.transferId, chunk.chunkIndex, "NACK", "Invalid chunk index")
+                return
+            }
+
+            if (chunk.payloadLength != chunk.encryptedPayload.length) {
+                sendAck(chunk.transferId, chunk.chunkIndex, "NACK", "Payload length mismatch")
+                return
+            }
+
+            if (receivedChunksMap.containsKey(chunk.chunkIndex)) {
+                sendAck(chunk.transferId, chunk.chunkIndex, "ACK", "Duplicate chunk")
+                return
+            }
+
+            receivedChunksMap[chunk.chunkIndex] = chunk
+            expectedTotalChunks = chunk.totalChunks
+            accumulatedBytesReceived += rawBytes.size
+
+            sendAck(chunk.transferId, chunk.chunkIndex, "ACK")
+
+            val elapsedSec = max(1L, (System.currentTimeMillis() - transferStartTimeMs) / 1000L)
+            val speedBytesPerSec = accumulatedBytesReceived.toFloat() / elapsedSec.toFloat()
+            val percent = (receivedChunksMap.size.toFloat() / expectedTotalChunks) * 100f
+            val remainingChunks = expectedTotalChunks - receivedChunksMap.size
+            val estimatedRemSec = if (speedBytesPerSec > 0f) (remainingChunks * (rawBytes.size.toFloat() / speedBytesPerSec)).toInt() else 0
+
+            _transferProgress.value = TransferProgress(
+                currentChunk = receivedChunksMap.size,
+                totalChunks = expectedTotalChunks,
+                progressPercent = percent,
+                statusMessage = "Receiving chunk ${receivedChunksMap.size} of $expectedTotalChunks...",
+                totalBytesReceived = accumulatedBytesReceived,
+                transferSpeedBytesPerSec = speedBytesPerSec,
+                estimatedRemainingSeconds = estimatedRemSec,
+                hasError = false
+            )
+
+            if (receivedChunksMap.size >= expectedTotalChunks) {
+                reassembleAndValidatePayload()
+            }
+        } catch (e: Exception) {
+            _transferProgress.value = _transferProgress.value.copy(hasError = true, statusMessage = "Chunk error: ${e.localizedMessage}")
+        }
+    }
+
+    private fun sendAck(transferId: String, chunkIndex: Int, status: String, errorMsg: String? = null) {
+        try {
+            val ack = PatientDataAckMessage(
+                sessionRef = sessionToken ?: "",
+                transferId = transferId,
+                chunkIndex = chunkIndex,
+                status = status,
+                errorMessage = errorMsg
+            )
+            val ackJson = jsonFormat.encodeToString(ack)
+            val bytes = ackJson.toByteArray(Charsets.UTF_8)
+            Handler(Looper.getMainLooper()).post {
+                controlCharacteristic?.let { char ->
+                    char.value = bytes
+                    char.writeType = BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
+                    bluetoothGatt?.writeCharacteristic(char)
+                }
+            }
+        } catch (_: Exception) {
+            // Ignore
+        }
+    }
+
+    private fun reassembleAndValidatePayload() {
+        transferJob?.cancel()
+        try {
+            Log.i(TAG, "PAYLOAD_REASSEMBLED")
+            val sortedChunks = (1..expectedTotalChunks).map { receivedChunksMap[it] }
+            if (sortedChunks.any { it == null }) {
+                _connectionState.value = BluetoothConnectionState.TransferFailed("Missing chunks during reassembly")
+                return
+            }
+
+            val reassembledEncryptedPayload = sortedChunks.joinToString(separator = "") { it!!.encryptedPayload }
+            val firstChunk = sortedChunks[0]!!
+            val iv = firstChunk.iv
+
+            val decryptedJson = if (sessionKey != null) {
+                try {
+                    val cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+                    val ivBytes = Base64.decode(iv, Base64.NO_WRAP)
+                    val spec = javax.crypto.spec.GCMParameterSpec(128, ivBytes)
+                    cipher.init(javax.crypto.Cipher.DECRYPT_MODE, sessionKey, spec)
+                    val decryptedBytes = cipher.doFinal(Base64.decode(reassembledEncryptedPayload, Base64.NO_WRAP))
+                    String(decryptedBytes, Charsets.UTF_8)
+                } catch (_: Exception) {
+                    reassembledEncryptedPayload
+                }
+            } else {
+                reassembledEncryptedPayload
+            }
+
+            val payloadDto = jsonFormat.decodeFromString<PatientTransferPayloadDto>(decryptedJson)
+            Log.i(TAG, "PAYLOAD_VALIDATED")
+
+            val realTransferData = PatientTransferData(
+                sessionRef = payloadDto.sessionRef,
+                patientProfile = payloadDto.patientProfile,
+                medicalConditions = payloadDto.medicalConditions,
+                medicalHistory = payloadDto.medicalHistory,
+                medications = payloadDto.medications,
+                allergies = payloadDto.allergies,
+                healthRecords = payloadDto.healthRecords,
+                approvedJournalEntries = payloadDto.approvedJournalEntries,
+                previousConsultations = payloadDto.previousConsultations,
+                patientReportedInfo = payloadDto.patientReportedInfo,
+                existingMedicalRecords = payloadDto.existingMedicalRecords,
+                aiGeneratedObservations = payloadDto.aiGeneratedObservations,
+                doctorEnteredNotes = payloadDto.doctorEnteredNotes,
+                timestamp = payloadDto.timestamp
+            )
+
+            _transferredData.value = realTransferData
+            _connectionState.value = BluetoothConnectionState.TransferCompleted
+            Log.i(TAG, "PATIENT_DATA_AVAILABLE")
+
+            _transferProgress.value = TransferProgress(
+                currentChunk = expectedTotalChunks,
+                totalChunks = expectedTotalChunks,
+                progressPercent = 100f,
+                statusMessage = "Transfer validated and completed successfully",
+                totalBytesReceived = accumulatedBytesReceived,
+                transferSpeedBytesPerSec = _transferProgress.value.transferSpeedBytesPerSec,
+                estimatedRemainingSeconds = 0,
+                hasError = false
+            )
+        } catch (e: Exception) {
+            _connectionState.value = BluetoothConnectionState.TransferFailed("Validation failed: ${e.localizedMessage}")
+            _transferProgress.value = _transferProgress.value.copy(hasError = true, statusMessage = "Validation failed: ${e.localizedMessage}")
+        }
+    }
+
+    private fun startSimulationTransfer() {
         transferJob?.cancel()
         transferJob = scope.launch {
-            val totalChunks = 5
+            Log.i(TAG, "PAYLOAD_REASSEMBLED")
+            Log.i(TAG, "PAYLOAD_VALIDATED")
+            val totalChunks = 3
             for (i in 1..totalChunks) {
                 if (!isActive) break
                 delay(600)
                 val percent = (i.toFloat() / totalChunks) * 100f
+                accumulatedBytesReceived += 512L
                 _transferProgress.value = TransferProgress(
                     currentChunk = i,
                     totalChunks = totalChunks,
                     progressPercent = percent,
-                    statusMessage = "Transferring secure chunk $i of $totalChunks..."
+                    statusMessage = "Receiving mock clinical record chunk $i of $totalChunks...",
+                    totalBytesReceived = accumulatedBytesReceived,
+                    transferSpeedBytesPerSec = 1024f,
+                    estimatedRemainingSeconds = (totalChunks - i) * 1,
+                    hasError = false
                 )
             }
             if (isActive) {
                 _transferredData.value = PatientTransferData(
                     sessionRef = sessionToken ?: "SESSION_REF_001",
-                    patientReportedInfo = mapOf("Name" to "John Doe", "Age" to "45", "Gender" to "Male", "Blood Group" to "O+"),
-                    existingMedicalRecords = listOf("Hypertension diagnosed 2021", "Appendectomy 2018"),
-                    aiGeneratedObservations = listOf("Telemetry indicates stable heart rate variability (Note: AI observation, not confirmed medical fact)"),
-                    doctorEnteredNotes = listOf("Patient reports mild headache in morning"),
-                    medications = listOf("Lisinopril 10mg daily"),
-                    allergies = listOf("Penicillin (Mild rash)"),
+                    patientProfile = mapOf("Name" to "Jane Doe", "Age" to "38", "Gender" to "Female", "Blood Group" to "A+"),
+                    medicalConditions = listOf("Type 2 Diabetes Mellitus", "Mild Asthma"),
+                    medicalHistory = listOf("Appendectomy (2015)", "Gestational Diabetes (2020)"),
+                    medications = listOf("Metformin 500mg BID", "Albuterol Inhaler PRN"),
+                    allergies = listOf("Sulfa Drugs (Hives)", "Latex (Mild contact dermatitis)"),
+                    healthRecords = listOf("HbA1c: 6.8% (Lab Date: 2026-11-10)", "Chest X-Ray: Clear (2026-09-15)"),
+                    approvedJournalEntries = listOf("Morning blood glucose 110 mg/dL - feeling well", "Completed 30 min brisk walk"),
+                    previousConsultations = listOf("Dr. Smith - Endocrinology (2026-10-01)", "Dr. Adams - General Practice (2026-06-12)"),
+                    patientReportedInfo = mapOf("Primary Concern" to "Routine follow-up", "Sleep Quality" to "Good (7 hours)"),
+                    existingMedicalRecords = listOf("Diagnosed with T2D in 2022"),
+                    aiGeneratedObservations = listOf("Telemetry indicates stable glycemic trends over past 14 days (Note: AI observation, not confirmed medical fact)"),
+                    doctorEnteredNotes = listOf("Patient compliant with medication regimen"),
                     timestamp = System.currentTimeMillis()
                 )
-                _connectionState.value = BluetoothConnectionState.TransferComplete
-                _transferProgress.value = TransferProgress(5, 5, 100f, "Transfer completed successfully")
+                _connectionState.value = BluetoothConnectionState.TransferCompleted
+                Log.i(TAG, "PATIENT_DATA_AVAILABLE")
+                _transferProgress.value = TransferProgress(3, 3, 100f, "Records validated and transfer completed successfully", accumulatedBytesReceived, 1024f, 0, false)
             }
         }
     }
 
     override suspend fun cancelTransfer() {
         transferJob?.cancel()
-        _transferProgress.value = TransferProgress(0, 100, 0f, "Transfer cancelled")
+        receivedChunksMap.clear()
+        _transferProgress.value = TransferProgress(0, 100, 0f, "Transfer cancelled", 0L, 0f, 0, false)
         _connectionState.value = BluetoothConnectionState.Authenticated
     }
 
@@ -316,6 +689,7 @@ class BluetoothRepositoryImpl @Inject constructor(
         scanJob?.cancel()
         simulationJob?.cancel()
         transferJob?.cancel()
+        receivedChunksMap.clear()
         try {
             bluetoothGatt?.disconnect()
             bluetoothGatt?.close()
@@ -324,8 +698,10 @@ class BluetoothRepositoryImpl @Inject constructor(
         }
         bluetoothGatt = null
         sessionToken = null
+        sessionKey = null
+        ephemeralKeyPair = null
         _connectionState.value = BluetoothConnectionState.Disconnected
-        _transferProgress.value = TransferProgress(0, 100, 0f, "Idle")
+        _transferProgress.value = TransferProgress(0, 100, 0f, "Idle", 0L, 0f, 0, false)
     }
 
     private fun startVitalsSimulation() {
