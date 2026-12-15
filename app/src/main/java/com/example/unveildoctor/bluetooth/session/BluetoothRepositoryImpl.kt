@@ -9,6 +9,7 @@ import android.bluetooth.BluetoothGattCharacteristic
 import android.bluetooth.BluetoothGattDescriptor
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
+import android.bluetooth.BluetoothStatusCodes
 import android.bluetooth.le.BluetoothLeScanner
 import android.bluetooth.le.ScanCallback
 import android.bluetooth.le.ScanFilter
@@ -58,6 +59,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import java.io.IOException
 import java.security.KeyPair
 import java.util.ArrayDeque
 import java.util.concurrent.atomic.AtomicInteger
@@ -66,12 +68,14 @@ import javax.inject.Singleton
 import kotlin.math.max
 
 /**
- * Passive BLE V2 Central Receiver for Unveil_Doctor.
+ * Robust Passive BLE V2 Central Receiver for Unveil_Doctor.
  *
- * Security invariants enforced:
+ * Security & Reliability invariants enforced:
+ * - Dynamic BluetoothAdapter & BluetoothLeScanner resolution (handles runtime BT toggle).
  * - Zero Doctor-pull requests or category selection prompts.
  * - Zero hardcoded mock patient fallbacks ("Jane Doe" / "Dr. House" eliminated).
  * - Zero silent plaintext pass-through when AES-256-GCM authentication fails.
+ * - Robust GATT frame retry with backoff, MTU fallback, and thread-safe notification cloning.
  * - Sequential Android BLE GATT write/CCCD queue so descriptors/chunks never drop.
  * - Decrypted MaskedBriefingV2 mounts strictly into RAM-only EphemeralSessionVault.
  */
@@ -141,17 +145,22 @@ class BluetoothRepositoryImpl @Inject constructor(
     private var transferStartMillis = 0L
     private var accumulatedBytesReceived = 0L
 
-    private val bluetoothManager = try {
-        context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
-    } catch (_: Exception) {
-        null
-    }
-    private val bluetoothAdapter: BluetoothAdapter? = bluetoothManager?.adapter
-    private val bluetoothLeScanner: BluetoothLeScanner? = try {
-        bluetoothAdapter?.bluetoothLeScanner
-    } catch (_: Exception) {
-        null
-    }
+    private val bluetoothManager: BluetoothManager?
+        get() = try {
+            context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+        } catch (_: Exception) {
+            null
+        }
+
+    private val bluetoothAdapter: BluetoothAdapter?
+        get() = bluetoothManager?.adapter
+
+    private val bluetoothLeScanner: BluetoothLeScanner?
+        get() = try {
+            bluetoothAdapter?.bluetoothLeScanner
+        } catch (_: Exception) {
+            null
+        }
 
     override fun prepareClinicQrSession(doctor: Doctor?): ClinicQrPayloadV2 {
         val now = System.currentTimeMillis()
@@ -197,8 +206,15 @@ class BluetoothRepositoryImpl @Inject constructor(
             _discoveredDevices.value = foundDevicesMap.values.toList()
             _connectionState.value = BluetoothConnectionState.DeviceFound
 
+            val currentState = _connectionState.value
+            val isIdleOrScanning = currentState is BluetoothConnectionState.Scanning ||
+                currentState is BluetoothConnectionState.DeviceFound ||
+                currentState is BluetoothConnectionState.ScanCompleted ||
+                currentState is BluetoothConnectionState.Disconnected ||
+                currentState is BluetoothConnectionState.Idle
+
             // Automatically connect to advertising UNV2 patient node if idle & not yet connected
-            if (isNew && bluetoothGatt == null) {
+            if (isNew && bluetoothGatt == null && isIdleOrScanning) {
                 scope.launch {
                     connect(device.address)
                 }
@@ -211,7 +227,9 @@ class BluetoothRepositoryImpl @Inject constructor(
     }
 
     override fun startScanning() {
-        if (bluetoothAdapter == null || !bluetoothAdapter.isEnabled || bluetoothLeScanner == null) {
+        val adapter = bluetoothAdapter
+        val scanner = bluetoothLeScanner
+        if (adapter == null || !adapter.isEnabled || scanner == null) {
             _connectionState.value = BluetoothConnectionState.Error(
                 "Bluetooth is disabled. Enable Bluetooth to listen for Patient Push."
             )
@@ -232,7 +250,7 @@ class BluetoothRepositoryImpl @Inject constructor(
             val settings = ScanSettings.Builder()
                 .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
                 .build()
-            bluetoothLeScanner?.startScan(filters, settings, scanCallback)
+            scanner.startScan(filters, settings, scanCallback)
 
             scanJob?.cancel()
             scanJob = scope.launch {
@@ -262,6 +280,15 @@ class BluetoothRepositoryImpl @Inject constructor(
         }
         stopScanning()
         ephemeralSessionVault.cancelBleGraceTimer()
+
+        runCatching {
+            bluetoothGatt?.disconnect()
+            bluetoothGatt?.close()
+        }
+        bluetoothGatt = null
+        controlChar = null
+        dataChar = null
+
         _connectionState.value = BluetoothConnectionState.Connecting
 
         runCatching {
@@ -281,9 +308,19 @@ class BluetoothRepositoryImpl @Inject constructor(
                 _connectionState.value = BluetoothConnectionState.DiscoveringServices
                 Handler(Looper.getMainLooper()).post {
                     gatt.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_HIGH)
-                    gatt.requestMtu(512)
+                    val mtuRequested = gatt.requestMtu(512)
+                    if (!mtuRequested) {
+                        Log.w(TAG, "GATT requestMtu returned false; falling back directly to discoverServices")
+                        gatt.discoverServices()
+                    }
                 }
             } else {
+                Log.w(TAG, "GATT connection lost or failed. Status=$status, newState=$newState")
+                pendingGattWriteAck?.completeExceptionally(IOException("GATT disconnected (status=$status)"))
+                pendingGattWriteAck = null
+                pendingCccdQueue.clear()
+                chunkReassembler.clear()
+
                 ephemeralSessionVault.onBleDisconnectedGraceStart()
                 _connectionState.value = BluetoothConnectionState.Disconnected
                 runCatching { gatt.close() }
@@ -294,7 +331,13 @@ class BluetoothRepositoryImpl @Inject constructor(
         }
 
         override fun onMtuChanged(gatt: BluetoothGatt, mtu: Int, status: Int) {
-            negotiatedMtu = mtu.coerceIn(64, 517)
+            if (status == BluetoothGatt.GATT_SUCCESS) {
+                negotiatedMtu = mtu.coerceIn(64, 517)
+                Log.d(TAG, "GATT MTU negotiated to $negotiatedMtu")
+            } else {
+                negotiatedMtu = 247
+                Log.w(TAG, "MTU request failed with status $status, defaulting MTU to 247")
+            }
             Handler(Looper.getMainLooper()).post {
                 gatt.discoverServices()
             }
@@ -330,6 +373,9 @@ class BluetoothRepositoryImpl @Inject constructor(
         }
 
         override fun onDescriptorWrite(gatt: BluetoothGatt, descriptor: BluetoothGattDescriptor, status: Int) {
+            if (status != BluetoothGatt.GATT_SUCCESS) {
+                Log.w(TAG, "CCCD descriptor write failed with status $status")
+            }
             if (pendingCccdQueue.isNotEmpty()) {
                 writeNextQueuedDescriptor(gatt)
             } else {
@@ -353,7 +399,8 @@ class BluetoothRepositoryImpl @Inject constructor(
             characteristic: BluetoothGattCharacteristic,
             value: ByteArray
         ) {
-            scope.launch { handleIncomingPatientFrame(value) }
+            val frameBytes = value.clone()
+            scope.launch { handleIncomingPatientFrame(frameBytes) }
         }
 
         @Suppress("DEPRECATION")
@@ -369,13 +416,20 @@ class BluetoothRepositoryImpl @Inject constructor(
     private fun writeNextQueuedDescriptor(gatt: BluetoothGatt) {
         val next = pendingCccdQueue.poll() ?: return
         Handler(Looper.getMainLooper()).post {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                gatt.writeDescriptor(next, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE)
+            val success = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                gatt.writeDescriptor(next, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE) == BluetoothStatusCodes.SUCCESS
             } else {
                 @Suppress("DEPRECATION")
                 next.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
                 @Suppress("DEPRECATION")
                 gatt.writeDescriptor(next)
+            }
+            if (!success) {
+                Log.w(TAG, "gatt.writeDescriptor returned false for CCCD descriptor")
+                scope.launch {
+                    delay(100L)
+                    writeNextQueuedDescriptor(gatt)
+                }
             }
         }
     }
@@ -522,6 +576,7 @@ class BluetoothRepositoryImpl @Inject constructor(
             }
         }.onFailure { err ->
             Log.e(TAG, "UNV2 verification / decryption failed", err)
+            chunkReassembler.clear()
             _connectionState.value = BluetoothConnectionState.TransferFailed(
                 err.message ?: "Brief decryption failed"
             )
@@ -586,27 +641,49 @@ class BluetoothRepositoryImpl @Inject constructor(
         )
         gattWriteMutex.withLock {
             for (frame in frames) {
-                val ack = CompletableDeferred<Int>()
-                pendingGattWriteAck = ack
-                withContext(Dispatchers.Main) {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                        gatt.writeCharacteristic(char, frame, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT)
+                var writeSuccess = false
+                var attempts = 0
+                while (!writeSuccess && attempts < 3) {
+                    attempts++
+                    val ack = CompletableDeferred<Int>()
+                    pendingGattWriteAck = ack
+                    val initiated = withContext(Dispatchers.Main) {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            gatt.writeCharacteristic(char, frame, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT) == BluetoothStatusCodes.SUCCESS
+                        } else {
+                            @Suppress("DEPRECATION")
+                            char.value = frame
+                            @Suppress("DEPRECATION")
+                            char.writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+                            @Suppress("DEPRECATION")
+                            gatt.writeCharacteristic(char)
+                        }
+                    }
+                    if (!initiated) {
+                        pendingGattWriteAck = null
+                        Log.w(TAG, "GATT writeCharacteristic call returned false (attempt $attempts)")
+                        delay(50L * attempts)
+                        continue
+                    }
+                    val status = withTimeoutOrNull(1500L) { ack.await() }
+                    pendingGattWriteAck = null
+                    if (status == BluetoothGatt.GATT_SUCCESS) {
+                        writeSuccess = true
                     } else {
-                        @Suppress("DEPRECATION")
-                        char.value = frame
-                        @Suppress("DEPRECATION")
-                        char.writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
-                        @Suppress("DEPRECATION")
-                        gatt.writeCharacteristic(char)
+                        Log.w(TAG, "GATT frame write status=$status (attempt $attempts)")
+                        delay(50L * attempts)
                     }
                 }
-                withTimeoutOrNull(1500L) { ack.await() }
-                pendingGattWriteAck = null
+                if (!writeSuccess) {
+                    throw IOException("Failed to send GATT frame opcode 0x${opcode.toString(16)} after $attempts attempts")
+                }
             }
         }
     }
 
     override suspend fun cancelTransfer() {
+        pendingGattWriteAck?.completeExceptionally(IOException("Transfer cancelled"))
+        pendingGattWriteAck = null
         chunkReassembler.clear()
         _transferredData.value = null
         _transferProgress.value = TransferProgress(0, 100, 0f, "Session cleared", 0L, 0f, 0, false)
@@ -614,6 +691,9 @@ class BluetoothRepositoryImpl @Inject constructor(
 
     override suspend fun disconnect() {
         scanJob?.cancel()
+        pendingGattWriteAck?.completeExceptionally(IOException("Disconnect requested"))
+        pendingGattWriteAck = null
+        pendingCccdQueue.clear()
         chunkReassembler.clear()
         _transferredData.value = null
         activeSessionMaterial?.zeroize()
