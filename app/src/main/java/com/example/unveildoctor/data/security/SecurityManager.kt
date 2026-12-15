@@ -1,9 +1,17 @@
 package com.example.unveildoctor.data.security
 
+import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
-import java.security.*
+import java.security.KeyFactory
+import java.security.KeyPair
+import java.security.KeyPairGenerator
+import java.security.KeyStore
+import java.security.MessageDigest
+import java.security.PrivateKey
+import java.security.SecureRandom
+import java.security.Signature
 import java.security.spec.ECGenParameterSpec
 import java.security.spec.X509EncodedKeySpec
 import javax.crypto.Cipher
@@ -11,13 +19,16 @@ import javax.crypto.KeyAgreement
 import javax.crypto.KeyGenerator
 import javax.crypto.Mac
 import javax.crypto.SecretKey
+import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.PBEKeySpec
 import javax.crypto.spec.SecretKeySpec
 
 class SecurityManager {
     private val keyStore: KeyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
     private val keyAlias = "UnveilDoctorSecureKey"
     private val identityKeyAlias = "UnveilDoctorIdentityKey"
+    private val secureRandom = SecureRandom()
 
     init {
         ensureKeysExist()
@@ -27,15 +38,19 @@ class SecurityManager {
         try {
             if (!keyStore.containsAlias(keyAlias)) {
                 val keyGenerator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
-                val keyGenParameterSpec = KeyGenParameterSpec.Builder(
+                val builder = KeyGenParameterSpec.Builder(
                     keyAlias,
                     KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
                 )
                     .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
                     .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
                     .setKeySize(256)
-                    .build()
-                keyGenerator.init(keyGenParameterSpec)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    try {
+                        builder.setIsStrongBoxBacked(true)
+                    } catch (_: Exception) {}
+                }
+                keyGenerator.init(builder.build())
                 keyGenerator.generateKey()
             }
             if (!keyStore.containsAlias(identityKeyAlias)) {
@@ -48,9 +63,10 @@ class SecurityManager {
                     .setDigests(KeyProperties.DIGEST_SHA256)
                     .build()
                 keyPairGenerator.initialize(parameterSpec)
+                keyPairGenerator.generateKeyPair()
             }
         } catch (_: Exception) {
-            // Fallback for emulators/environments without hardware keystore
+            // Fallback gracefully in test/emulator hosts lacking hardware keystore
         }
     }
 
@@ -60,6 +76,37 @@ class SecurityManager {
             entry?.secretKey
         } catch (_: Exception) {
             null
+        }
+    }
+
+    fun hashPassword(password: String): String {
+        val salt = ByteArray(16).also { secureRandom.nextBytes(it) }
+        val digest = pbkdf2(password, salt)
+        return "pbkdf2\$${Base64.encodeToString(salt, Base64.NO_WRAP)}\$${Base64.encodeToString(digest, Base64.NO_WRAP)}"
+    }
+
+    fun verifyPassword(password: String, storedValue: String): Boolean {
+        if (!storedValue.startsWith("pbkdf2\$")) {
+            // Backward verification for legacy SHA-256 entries
+            return MessageDigest.isEqual(
+                hashData(password).toByteArray(Charsets.UTF_8),
+                storedValue.toByteArray(Charsets.UTF_8)
+            )
+        }
+        val parts = storedValue.split("$")
+        if (parts.size != 3) return false
+        val salt = Base64.decode(parts[1], Base64.NO_WRAP)
+        val expected = Base64.decode(parts[2], Base64.NO_WRAP)
+        val candidate = pbkdf2(password, salt)
+        return MessageDigest.isEqual(candidate, expected)
+    }
+
+    private fun pbkdf2(password: String, salt: ByteArray): ByteArray {
+        val spec = PBEKeySpec(password.toCharArray(), salt, 120_000, 256)
+        return try {
+            SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded
+        } finally {
+            spec.clearPassword()
         }
     }
 
@@ -108,18 +155,21 @@ class SecurityManager {
 
     fun verifyHmac(data: String, secret: String, expectedHmac: String): Boolean {
         val calculated = generateHmac(data, secret)
-        return calculated == expectedHmac
+        return MessageDigest.isEqual(
+            calculated.toByteArray(Charsets.UTF_8),
+            expectedHmac.toByteArray(Charsets.UTF_8)
+        )
     }
 
     fun generateNonce(): String {
         val bytes = ByteArray(32)
-        SecureRandom().nextBytes(bytes)
+        secureRandom.nextBytes(bytes)
         return Base64.encodeToString(bytes, Base64.NO_WRAP)
     }
 
     fun generateEphemeralEcKeyPair(): KeyPair {
         val keyPairGenerator = KeyPairGenerator.getInstance("EC")
-        keyPairGenerator.initialize(ECGenParameterSpec("secp256r1"), SecureRandom())
+        keyPairGenerator.initialize(ECGenParameterSpec("secp256r1"), secureRandom)
         return keyPairGenerator.generateKeyPair()
     }
 
@@ -142,8 +192,13 @@ class SecurityManager {
         mac.update("UnveilSessionKeyInfo".toByteArray(Charsets.UTF_8))
         val okm = mac.doFinal()
 
-        val aesKeyBytes = okm.copyOfRange(0, 32)
-        return SecretKeySpec(aesKeyBytes, "AES")
+        return try {
+            val aesKeyBytes = okm.copyOfRange(0, 32)
+            SecretKeySpec(aesKeyBytes, "AES")
+        } finally {
+            sharedSecret.fill(0)
+            prk.fill(0)
+        }
     }
 
     fun signData(data: String): String? {

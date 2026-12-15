@@ -1,10 +1,15 @@
 package com.example.unveildoctor.domain.repository
 
 import com.example.unveildoctor.domain.model.DiscoveredDevice
+import com.example.unveildoctor.domain.model.Doctor
 import com.example.unveildoctor.domain.model.PatientTransferData
 import com.example.unveildoctor.domain.model.TransferProgress
 import com.example.unveildoctor.domain.model.VitalSigns
+import com.unveil.core.protocol.ClinicQrPayloadV2
+import com.unveil.core.protocol.DoctorTakeHomePlanV2
+import com.unveil.core.protocol.WipeReceiptV2
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.StateFlow
 
 sealed interface BluetoothConnectionState {
     object Idle : BluetoothConnectionState
@@ -38,13 +43,15 @@ interface BluetoothRepository {
     val transferProgress: Flow<TransferProgress>
     val transferredData: Flow<PatientTransferData?>
     val vitalSignsStream: Flow<VitalSigns>
+    val activeClinicQr: StateFlow<ClinicQrPayloadV2?>
+    val activeTrustMatchCode: StateFlow<String?>
 
+    fun prepareClinicQrSession(doctor: Doctor?): ClinicQrPayloadV2
     fun startScanning()
     fun stopScanning()
     suspend fun connect(deviceAddress: String)
-    suspend fun authenticate(doctorId: String)
-    suspend fun requestConsent(categories: List<String>)
-    suspend fun startDataTransfer(categories: List<String> = emptyList())
+    suspend fun sendTakeHomePlan(plan: DoctorTakeHomePlanV2): Result<Unit>
+    suspend fun notifyEphemeralWipeReceipt(receipt: WipeReceiptV2)
     suspend fun cancelTransfer()
     suspend fun disconnect()
 }

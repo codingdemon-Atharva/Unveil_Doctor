@@ -1,28 +1,70 @@
 package com.example.unveildoctor.ui.dashboard
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.*
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material.icons.automirrored.filled.ListAlt
+import androidx.compose.material.icons.filled.AccountCircle
+import androidx.compose.material.icons.filled.Healing
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.LocationOn
+import androidx.compose.material.icons.filled.MedicalServices
+import androidx.compose.material.icons.filled.People
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.QrCode2
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.Verified
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.example.unveildoctor.domain.model.ConsultationRecord
-import com.example.unveildoctor.ui.theme.*
+import com.unveil.core.theme.SanctuaryCard
+import com.unveil.core.theme.SanctuaryColors
+import com.unveil.core.theme.SanctuaryPillBadge
+import com.unveil.core.theme.SanctuaryPrimaryButton
 import java.text.SimpleDateFormat
-import java.util.*
+import java.util.Date
+import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -40,20 +82,21 @@ fun DashboardScreen(
     val consultations = uiState.consultations
 
     Scaffold(
+        containerColor = SanctuaryColors.WarmCupCream,
         topBar = {
             TopAppBar(
                 title = {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Box(
                             modifier = Modifier
-                                .size(36.dp)
+                                .size(38.dp)
                                 .clip(CircleShape)
-                                .background(UnveilCyan.copy(alpha = 0.2f)),
+                                .background(SanctuaryColors.MintWash),
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
                                 text = doctor?.fullName?.take(1)?.uppercase() ?: "D",
-                                color = UnveilCyan,
+                                color = SanctuaryColors.DoctorPineHeader,
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 16.sp
                             )
@@ -61,31 +104,30 @@ fun DashboardScreen(
                         Spacer(modifier = Modifier.width(12.dp))
                         Column {
                             Text(
-                                text = "Dr. ${doctor?.fullName ?: "Doctor"}",
+                                text = "Dr. ${doctor?.fullName ?: "Clinician"}",
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 16.sp,
-                                color = Color.White
+                                color = SanctuaryColors.EspressoInk
                             )
                             Text(
-                                text = doctor?.specialisation ?: "Clinical Practitioner",
+                                text = doctor?.specialisation ?: "Passive BLE V2 Receiver",
                                 fontSize = 12.sp,
-                                color = UnveilLightText
+                                color = SanctuaryColors.MochaMuted
                             )
                         }
                     }
                 },
                 actions = {
                     IconButton(onClick = onNavigateToSettings) {
-                        Icon(Icons.Default.Settings, contentDescription = "Settings", tint = UnveilLightText)
+                        Icon(Icons.Default.Settings, contentDescription = "Settings", tint = SanctuaryColors.MochaMuted)
                     }
                     IconButton(onClick = onNavigateToProfile) {
-                        Icon(Icons.Default.AccountCircle, contentDescription = "Profile", tint = UnveilCyan)
+                        Icon(Icons.Default.AccountCircle, contentDescription = "Profile", tint = SanctuaryColors.DoctorPineHeader)
                     }
                 },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = UnveilNavyBackground)
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = SanctuaryColors.WarmCupCream)
             )
-        },
-        containerColor = UnveilNavyBackground
+        }
     ) { padding ->
         if (uiState.isLoading && doctor == null) {
             Box(
@@ -94,70 +136,74 @@ fun DashboardScreen(
                     .padding(padding),
                 contentAlignment = Alignment.Center
             ) {
-                CircularProgressIndicator(color = UnveilCyan)
+                CircularProgressIndicator(color = SanctuaryColors.DoctorPineHeader)
             }
         } else {
             LazyColumn(
                 modifier = Modifier
                     .fillMaxSize()
+                    .background(SanctuaryColors.WarmCupCream)
                     .padding(padding)
-                    .padding(16.dp),
+                    .padding(horizontal = 16.dp),
+                contentPadding = PaddingValues(vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
-                // Greeting & Status Card
                 item {
-                    Card(
+                    SanctuaryCard(
                         modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(16.dp),
-                        colors = CardDefaults.cardColors(containerColor = UnveilSurface),
-                        elevation = CardDefaults.cardElevation(defaultElevation = 4.dp)
+                        borderColor = SanctuaryColors.DoctorPineHeader.copy(alpha = 0.25f)
                     ) {
-                        Column(
-                            modifier = Modifier.padding(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column {
-                                    Text(
-                                        text = "Welcome back,",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = UnveilLightText
-                                    )
-                                    Text(
-                                        text = "Dr. ${doctor?.fullName ?: "Practitioner"}",
-                                        style = MaterialTheme.typography.titleLarge,
-                                        fontWeight = FontWeight.Bold,
-                                        color = Color.White
-                                    )
-                                }
-                                VerificationBadge(status = doctor?.verificationStatus ?: "PENDING")
+                            Column {
+                                Text(
+                                    text = "CLINICAL SANCTUARY DESK",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    letterSpacing = 1.4.sp,
+                                    color = SanctuaryColors.DoctorPineHeader
+                                )
+                                Text(
+                                    text = "Dr. ${doctor?.fullName ?: "Practitioner"}",
+                                    style = MaterialTheme.typography.headlineMedium,
+                                    color = SanctuaryColors.EspressoInk
+                                )
                             }
+                            VerificationBadge(status = doctor?.verificationStatus ?: "PENDING")
+                        }
 
-                            if (!doctor?.clinicName.isNullOrBlank()) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Icon(
-                                        Icons.Default.LocationOn,
-                                        contentDescription = null,
-                                        tint = UnveilCyan,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text(
-                                        text = "${doctor.clinicName}, ${doctor.city}",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = UnveilLightText
-                                    )
-                                }
+                        if (!doctor?.clinicName.isNullOrBlank()) {
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    Icons.Default.LocationOn,
+                                    contentDescription = null,
+                                    tint = SanctuaryColors.DoctorPineHeader,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = "${doctor?.clinicName}, ${doctor?.city}",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = SanctuaryColors.MochaMuted
+                                )
                             }
                         }
+
+                        Spacer(modifier = Modifier.height(14.dp))
+                        SanctuaryPrimaryButton(
+                            text = "Show Clinic QR · Receive Brief",
+                            onClick = onNavigateToPatientConnection,
+                            icon = Icons.Default.QrCode2,
+                            containerColor = SanctuaryColors.DoctorPineHeader,
+                            modifier = Modifier.fillMaxWidth()
+                        )
                     }
                 }
 
-                // Overview Cards (Consultations, Patients, Status)
                 item {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -165,35 +211,35 @@ fun DashboardScreen(
                     ) {
                         OverviewCard(
                             modifier = Modifier.weight(1f),
-                            title = "Consultations",
+                            title = "Sessions",
                             value = consultations.size.toString(),
                             icon = Icons.Default.MedicalServices,
-                            accentColor = UnveilCyan
+                            accentColor = SanctuaryColors.DoctorPineHeader
                         )
                         OverviewCard(
                             modifier = Modifier.weight(1f),
-                            title = "Patients",
-                            value = patients.size.toString(),
-                            icon = Icons.Default.People,
-                            accentColor = UnveilGreen
+                            title = "Vault Retention",
+                            value = "0-Day",
+                            icon = Icons.Default.Shield,
+                            accentColor = SanctuaryColors.MatchaSage
                         )
                         OverviewCard(
                             modifier = Modifier.weight(1f),
-                            title = "Status",
-                            value = if (doctor?.verificationStatus == "VERIFIED") "Verified" else "Pending",
+                            title = "Credential",
+                            value = if (doctor?.verificationStatus == "VERIFIED") "Verified" else "Active",
                             icon = Icons.Default.Verified,
-                            accentColor = if (doctor?.verificationStatus == "VERIFIED") UnveilGreen else Color(0xFFFFC107)
+                            accentColor = SanctuaryColors.CaramelWarmth
                         )
                     }
                 }
 
-                // Quick Actions
                 item {
                     Text(
-                        text = "Quick Actions",
-                        style = MaterialTheme.typography.titleMedium,
+                        text = "CLINIC WORKFLOW",
+                        fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
-                        color = Color.White
+                        letterSpacing = 1.4.sp,
+                        color = SanctuaryColors.MochaMuted
                     )
                     Spacer(modifier = Modifier.height(8.dp))
                     Row(
@@ -202,90 +248,82 @@ fun DashboardScreen(
                     ) {
                         QuickActionButton(
                             modifier = Modifier.weight(1f),
-                            title = "Connect Patient",
-                            icon = Icons.Default.BluetoothConnected,
+                            title = "Clinic QR Hub",
+                            icon = Icons.Default.QrCode2,
                             onClick = onNavigateToPatientConnection
                         )
                         QuickActionButton(
                             modifier = Modifier.weight(1f),
-                            title = "View Patients",
-                            icon = Icons.Default.ListAlt,
+                            title = "Session Policy",
+                            icon = Icons.AutoMirrored.Filled.ListAlt,
                             onClick = onNavigateToPatients
                         )
                     }
-                    Spacer(modifier = Modifier.height(12.dp))
+                    Spacer(modifier = Modifier.height(10.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         QuickActionButton(
                             modifier = Modifier.weight(1f),
-                            title = "Consultation",
+                            title = "Care Plan Notes",
                             icon = Icons.Default.Healing,
                             onClick = onNavigateToConsultation
                         )
                         QuickActionButton(
                             modifier = Modifier.weight(1f),
-                            title = "My Profile",
+                            title = "My Credentials",
                             icon = Icons.Default.Person,
                             onClick = onNavigateToProfile
                         )
                     }
                 }
 
-                // Recent Consultation Activity
                 item {
-                    Spacer(modifier = Modifier.height(8.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "Recent Consultation Activity",
+                            text = "Session History (${patients.size} local notes)",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
-                            color = Color.White
+                            color = SanctuaryColors.EspressoInk
                         )
                         TextButton(onClick = onNavigateToConsultation) {
-                            Text("View All", color = UnveilCyan)
+                            Text("New Note", color = SanctuaryColors.DoctorPineHeader)
                         }
                     }
                 }
 
                 if (consultations.isEmpty()) {
                     item {
-                        Card(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(12.dp),
-                            colors = CardDefaults.cardColors(containerColor = UnveilSurface)
-                        ) {
+                        SanctuaryCard(modifier = Modifier.fillMaxWidth()) {
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(24.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.Center
+                                    .padding(vertical = 8.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
                             ) {
                                 Icon(
                                     Icons.Default.Info,
                                     contentDescription = null,
-                                    tint = UnveilLightText,
-                                    modifier = Modifier.size(40.dp)
+                                    tint = SanctuaryColors.MochaMuted,
+                                    modifier = Modifier.size(34.dp)
                                 )
                                 Spacer(modifier = Modifier.height(8.dp))
                                 Text(
-                                    text = "No recent consultations recorded",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = UnveilLightText,
-                                    fontWeight = FontWeight.Medium
+                                    text = "Ready for passive patient push",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = SanctuaryColors.EspressoInk
                                 )
                                 Spacer(modifier = Modifier.height(4.dp))
                                 Text(
-                                    text = "Start a consultation session to record patient vitals, diagnosis, and prescription notes.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = UnveilLightText.copy(alpha = 0.7f),
-                                    textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                                    text = "Open Clinic QR Hub on your desk. When a patient scans and pushes, their masked briefing opens temporarily and auto-wipes after the visit.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = SanctuaryColors.MochaMuted,
+                                    textAlign = TextAlign.Center
                                 )
                             }
                         }
@@ -308,40 +346,34 @@ fun OverviewCard(
     icon: ImageVector,
     accentColor: Color
 ) {
-    Card(
+    SanctuaryCard(
         modifier = modifier,
-        shape = RoundedCornerShape(12.dp),
-        colors = CardDefaults.cardColors(containerColor = UnveilSurface),
-        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+        contentPadding = 12.dp
     ) {
-        Column(
-            modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = UnveilLightText
-                )
-                Icon(
-                    icon,
-                    contentDescription = null,
-                    tint = accentColor,
-                    modifier = Modifier.size(20.dp)
-                )
-            }
             Text(
-                text = value,
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold,
-                color = Color.White
+                text = title,
+                style = MaterialTheme.typography.labelMedium,
+                color = SanctuaryColors.MochaMuted
+            )
+            Icon(
+                icon,
+                contentDescription = null,
+                tint = accentColor,
+                modifier = Modifier.size(18.dp)
             )
         }
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = value,
+            style = MaterialTheme.typography.titleLarge,
+            fontWeight = FontWeight.Bold,
+            color = SanctuaryColors.EspressoInk
+        )
     }
 }
 
@@ -354,9 +386,14 @@ fun QuickActionButton(
 ) {
     Button(
         onClick = onClick,
-        modifier = modifier.height(56.dp),
-        shape = RoundedCornerShape(12.dp),
-        colors = ButtonDefaults.buttonColors(containerColor = UnveilSurface)
+        modifier = modifier.height(54.dp),
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(1.dp, SanctuaryColors.ParchmentBorder),
+        colors = ButtonDefaults.buttonColors(
+            containerColor = SanctuaryColors.OatMilkWhite,
+            contentColor = SanctuaryColors.EspressoInk
+        ),
+        elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp)
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -365,15 +402,14 @@ fun QuickActionButton(
             Icon(
                 icon,
                 contentDescription = null,
-                tint = UnveilCyan,
-                modifier = Modifier.size(20.dp)
+                tint = SanctuaryColors.DoctorPineHeader,
+                modifier = Modifier.size(19.dp)
             )
             Spacer(modifier = Modifier.width(8.dp))
             Text(
                 text = title,
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.SemiBold,
-                color = Color.White
+                style = MaterialTheme.typography.labelLarge,
+                color = SanctuaryColors.EspressoInk
             )
         }
     }
@@ -384,73 +420,41 @@ fun ConsultationItemCard(consultation: ConsultationRecord) {
     val dateFormat = remember { SimpleDateFormat("MMM dd, yyyy • HH:mm", Locale.getDefault()) }
     val dateStr = dateFormat.format(Date(consultation.timestamp))
 
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(12.dp),
-        colors = CardDefaults.cardColors(containerColor = UnveilSurface)
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+    SanctuaryCard(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = "Diagnosis: ${if (consultation.diagnosis.isNotBlank()) consultation.diagnosis else "General Consultation"}",
-                    fontWeight = FontWeight.Bold,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = UnveilCyan
-                )
-                Text(
-                    text = dateStr,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = UnveilLightText
-                )
-            }
-            if (consultation.notes.isNotBlank()) {
-                Text(
-                    text = "Notes: ${consultation.notes}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = UnveilLightText
-                )
-            }
-            consultation.vitalSigns?.let { vitals ->
-                Spacer(modifier = Modifier.height(4.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Text("HR: ${vitals.heartRate} bpm", style = MaterialTheme.typography.labelSmall, color = UnveilGreen)
-                    Text("BP: ${vitals.bloodPressureSystolic}/${vitals.bloodPressureDiastolic}", style = MaterialTheme.typography.labelSmall, color = UnveilGreen)
-                    Text("SpO2: ${vitals.bloodOxygenSpO2}%", style = MaterialTheme.typography.labelSmall, color = UnveilGreen)
-                }
-            }
+            Text(
+                text = consultation.diagnosis.ifBlank { "Consultation Note" },
+                fontWeight = FontWeight.Bold,
+                style = MaterialTheme.typography.titleMedium,
+                color = SanctuaryColors.DoctorPineHeader
+            )
+            Text(
+                text = dateStr,
+                style = MaterialTheme.typography.bodyMedium,
+                color = SanctuaryColors.MochaMuted
+            )
+        }
+        if (consultation.notes.isNotBlank()) {
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = consultation.notes,
+                style = MaterialTheme.typography.bodyMedium,
+                color = SanctuaryColors.EspressoInk
+            )
         }
     }
 }
 
 @Composable
 fun VerificationBadge(status: String) {
-    val (color, text) = when (status) {
-        "VERIFIED" -> UnveilGreen to "VERIFIED"
-        "PENDING" -> Color(0xFFFFC107) to "PENDING"
-        "REJECTED" -> Color(0xFFFF5252) to "REJECTED"
-        else -> Color.Gray to "NOT VERIFIED"
+    val (bg, fg, text) = when (status) {
+        "VERIFIED" -> Triple(SanctuaryColors.MintWash, SanctuaryColors.MatchaSage, "VERIFIED")
+        "PENDING" -> Triple(SanctuaryColors.CaramelWash, SanctuaryColors.CaramelWarmth, "PENDING")
+        "REJECTED" -> Triple(SanctuaryColors.TerracottaWash, SanctuaryColors.TerracottaAlert, "REJECTED")
+        else -> Triple(SanctuaryColors.SecondaryFoam, SanctuaryColors.MochaMuted, "CLINICIAN")
     }
-    Surface(
-        color = color.copy(alpha = 0.2f),
-        shape = RoundedCornerShape(8.dp)
-    ) {
-        Text(
-            text = text,
-            color = color,
-            fontWeight = FontWeight.Bold,
-            fontSize = 11.sp,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-        )
-    }
+    SanctuaryPillBadge(text = text, containerColor = bg, contentColor = fg)
 }

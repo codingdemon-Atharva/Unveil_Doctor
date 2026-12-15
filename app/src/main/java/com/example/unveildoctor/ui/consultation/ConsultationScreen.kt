@@ -1,24 +1,51 @@
 package com.example.unveildoctor.ui.consultation
 
-import androidx.compose.foundation.layout.*
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import com.example.unveildoctor.bluetooth.session.BluetoothRepositoryImpl
-import com.example.unveildoctor.data.repository.ConsultationRepositoryImpl
+import androidx.hilt.navigation.compose.hiltViewModel
 import com.example.unveildoctor.domain.model.ConsultationRecord
 import com.example.unveildoctor.domain.model.VitalSigns
-import kotlinx.coroutines.launch
+import com.unveil.core.theme.SanctuaryCard
+import com.unveil.core.theme.SanctuaryColors
+import com.unveil.core.theme.SanctuaryPrimaryButton
+import com.unveil.core.theme.sanctuaryTextFieldColors
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ConsultationScreen(onBack: () -> Unit) {
-    val bluetoothRepo = remember { BluetoothRepositoryImpl() }
-    val consultationRepo = remember { ConsultationRepositoryImpl() }
-    val vitals by bluetoothRepo.vitalSignsStream.collectAsState(initial = VitalSigns(72, 120, 80, 98, 36.6f))
-    val coroutineScope = rememberCoroutineScope()
+fun ConsultationScreen(
+    onBack: () -> Unit,
+    viewModel: ConsultationViewModel = hiltViewModel()
+) {
+    val vitals by viewModel.vitalSignsStream.collectAsState(initial = VitalSigns(72, 120, 80, 98, 36.6f))
 
     var diagnosis by remember { mutableStateOf("") }
     var prescription by remember { mutableStateOf("") }
@@ -26,73 +53,101 @@ fun ConsultationScreen(onBack: () -> Unit) {
     var saved by remember { mutableStateOf(false) }
 
     Scaffold(
+        containerColor = SanctuaryColors.WarmCupCream,
         topBar = {
             TopAppBar(
-                title = { Text("Active Consultation") },
+                title = {
+                    Text(
+                        "Consultation Care Plan",
+                        color = SanctuaryColors.EspressoInk,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                },
                 navigationIcon = {
-                    TextButton(onClick = onBack) {
-                        Text("Back")
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = SanctuaryColors.EspressoInk)
                     }
-                }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = SanctuaryColors.WarmCupCream)
             )
         }
     ) { padding ->
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .background(SanctuaryColors.WarmCupCream)
                 .padding(padding)
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+                .padding(16.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            Card(modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Text(text = "Live Telemetry Vitals", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text("HR: ${vitals.heartRate} | BP: ${vitals.bloodPressureSystolic}/${vitals.bloodPressureDiastolic} | SpO2: ${vitals.bloodOxygenSpO2}% | Temp: ${vitals.temperatureCelsius}°C")
-                }
+            SanctuaryCard(
+                modifier = Modifier.fillMaxWidth(),
+                containerColor = SanctuaryColors.MintWash,
+                borderColor = SanctuaryColors.MatchaSage.copy(alpha = 0.25f)
+            ) {
+                Text(
+                    text = "Clinical Session Vitals",
+                    fontWeight = FontWeight.Bold,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = SanctuaryColors.DoctorPineHeader
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = "HR: ${vitals.heartRate} bpm · BP: ${vitals.bloodPressureSystolic}/${vitals.bloodPressureDiastolic} · SpO2: ${vitals.bloodOxygenSpO2}% · Temp: ${vitals.temperatureCelsius}°C",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = SanctuaryColors.EspressoInk
+                )
             }
 
             OutlinedTextField(
                 value = notes,
                 onValueChange = { notes = it },
-                label = { Text("Clinical Notes") },
-                modifier = Modifier.fillMaxWidth()
+                label = { Text("Trauma-Informed Guidance & Clinical Notes") },
+                modifier = Modifier.fillMaxWidth(),
+                minLines = 3,
+                shape = RoundedCornerShape(12.dp),
+                colors = sanctuaryTextFieldColors(SanctuaryColors.DoctorPineHeader, SanctuaryColors.OatMilkWhite)
             )
 
             OutlinedTextField(
                 value = diagnosis,
                 onValueChange = { diagnosis = it },
-                label = { Text("Diagnosis") },
-                modifier = Modifier.fillMaxWidth()
+                label = { Text("Biological Assessment & Explanation") },
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp),
+                colors = sanctuaryTextFieldColors(SanctuaryColors.DoctorPineHeader, SanctuaryColors.OatMilkWhite)
             )
 
             OutlinedTextField(
                 value = prescription,
                 onValueChange = { prescription = it },
-                label = { Text("Prescription") },
-                modifier = Modifier.fillMaxWidth()
+                label = { Text("Take-Home Care / Counseling Recommendation") },
+                modifier = Modifier.fillMaxWidth(),
+                minLines = 2,
+                shape = RoundedCornerShape(12.dp),
+                colors = sanctuaryTextFieldColors(SanctuaryColors.DoctorPineHeader, SanctuaryColors.OatMilkWhite)
             )
 
-            Button(
+            SanctuaryPrimaryButton(
+                text = if (saved) "Care Plan Saved Locally" else "Save Care Plan Note",
                 onClick = {
-                    coroutineScope.launch {
-                        consultationRepo.saveConsultation(
-                            ConsultationRecord(
-                                id = System.currentTimeMillis().toString(),
-                                patientId = "1",
-                                notes = notes,
-                                vitalSigns = vitals,
-                                diagnosis = diagnosis,
-                                prescription = prescription
-                            )
+                    viewModel.saveConsultation(
+                        ConsultationRecord(
+                            id = System.currentTimeMillis().toString(),
+                            patientId = "session",
+                            notes = notes,
+                            vitalSigns = vitals,
+                            diagnosis = diagnosis,
+                            prescription = prescription
                         )
+                    ) {
                         saved = true
                     }
                 },
+                containerColor = SanctuaryColors.DoctorPineHeader,
                 modifier = Modifier.fillMaxWidth()
-            ) {
-                Text(if (saved) "Consultation Saved!" else "Save Consultation")
-            }
+            )
         }
     }
 }

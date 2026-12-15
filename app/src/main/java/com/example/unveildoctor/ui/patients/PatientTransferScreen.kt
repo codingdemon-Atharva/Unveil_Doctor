@@ -1,261 +1,419 @@
 package com.example.unveildoctor.ui.patients
 
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Warning
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.DeleteForever
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Psychology
+import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.Timer
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
-import com.example.unveildoctor.domain.repository.BluetoothConnectionState
-import com.example.unveildoctor.ui.theme.*
-import java.text.SimpleDateFormat
-import java.util.*
+import com.unveil.core.protocol.UnveilProtocolV2
+import com.unveil.core.theme.SanctuaryCard
+import com.unveil.core.theme.SanctuaryColors
+import com.unveil.core.theme.SanctuaryDivider
+import com.unveil.core.theme.SanctuaryPillBadge
+import com.unveil.core.theme.SanctuaryPrimaryButton
+import com.unveil.core.theme.SanctuarySectionHeader
+import com.unveil.core.theme.SanctuaryTonalCard
+import com.unveil.core.theme.sanctuaryTextFieldColors
+import kotlinx.coroutines.delay
 
+/**
+ * Masked Clinical Dossier Viewer (FLAG_SECURE protected in MainActivity).
+ *
+ * Displays only what the patient explicitly pushed via Patient-Owned Push, enforces a live
+ * 15-minute ephemeral auto-wipe countdown, surfaces trauma-informed guidance prompts, and
+ * lets the clinician push a compassionate two-way Take-Home Care & Counseling Plan back.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PatientTransferScreen(
     onBack: () -> Unit,
     viewModel: PatientTransferViewModel = hiltViewModel()
 ) {
-    val connectionState by viewModel.connectionState.collectAsState()
     val transferProgress by viewModel.transferProgress.collectAsState()
     val transferredData by viewModel.transferredData.collectAsState()
+    val activeBriefing by viewModel.activeBriefing.collectAsState()
+    val vaultRemainingSeconds by viewModel.remainingSeconds.collectAsState()
+    val lastWipeReceipt by viewModel.lastWipeReceipt.collectAsState()
+    val carePlanStatus by viewModel.carePlanStatus.collectAsState()
 
-    LaunchedEffect(Unit) {
-        viewModel.startTransfer(listOf("profile", "conditions", "history", "medications", "allergies", "health_records", "journal", "consultations"))
+    var fallbackSeconds by remember {
+        mutableLongStateOf(UnveilProtocolV2.DEFAULT_EPHEMERAL_TTL_MINUTES * 60L)
+    }
+    var sessionWipedManually by remember { mutableStateOf(false) }
+
+    // Two-Way Take-Home Plan State
+    var biologicalExplanation by remember { mutableStateOf("") }
+    var counselingSuggestion by remember { mutableStateOf("") }
+    var carePlanSent by remember { mutableStateOf(false) }
+
+    LaunchedEffect(activeBriefing, sessionWipedManually) {
+        if (sessionWipedManually || activeBriefing != null) return@LaunchedEffect
+        while (fallbackSeconds > 0L) {
+            delay(1_000L)
+            fallbackSeconds -= 1L
+        }
+        viewModel.wipeEphemeralSession()
+        sessionWipedManually = true
     }
 
+    val effectiveRemaining = if (activeBriefing != null) vaultRemainingSeconds else fallbackSeconds
+    val mins = effectiveRemaining / 60L
+    val secs = effectiveRemaining % 60L
+    val countdownFormatted = String.format("%02d:%02d", mins, secs)
+
     Scaffold(
+        containerColor = SanctuaryColors.WarmCupCream,
         topBar = {
             TopAppBar(
-                title = { Text("Secure Patient Records", color = Color.White) },
-                navigationIcon = {
-                    TextButton(onClick = onBack) {
-                        Text("Back", color = UnveilCyan)
+                title = {
+                    Column {
+                        Text(
+                            "Masked Clinical Dossier",
+                            color = SanctuaryColors.EspressoInk,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 18.sp
+                        )
+                        Text(
+                            "FLAG_SECURE · RAM-Only Ephemeral View",
+                            color = SanctuaryColors.MatchaSage,
+                            fontSize = 11.sp
+                        )
                     }
                 },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = UnveilNavyBackground)
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = SanctuaryColors.EspressoInk)
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = SanctuaryColors.WarmCupCream)
             )
-        },
-        containerColor = UnveilNavyBackground
+        }
     ) { padding ->
-        Column(
+        if (sessionWipedManually) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(SanctuaryColors.WarmCupCream)
+                    .padding(padding)
+                    .padding(24.dp),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                SanctuaryCard(
+                    modifier = Modifier.fillMaxWidth(),
+                    containerColor = SanctuaryColors.MintWash,
+                    borderColor = SanctuaryColors.MatchaSage.copy(alpha = 0.35f)
+                ) {
+                    Icon(
+                        Icons.Default.Shield,
+                        null,
+                        tint = SanctuaryColors.MatchaSage,
+                        modifier = Modifier.size(36.dp)
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        "Ephemeral Dossier Cryptographically Wiped",
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = SanctuaryColors.EspressoInk
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = if (lastWipeReceipt != null) {
+                            "All decrypted patient context, keys, and session buffers have been zeroized (${lastWipeReceipt!!.triggerReason}). Proof digest: ${lastWipeReceipt!!.proofDigestHex.take(18)}..."
+                        } else {
+                            "All decrypted patient context, keys, and session buffers have been zeroized. OP_EPHEMERAL_WIPED receipt ready for the patient's Black-Box Audit Trail."
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = SanctuaryColors.MochaMuted
+                    )
+                    Spacer(Modifier.height(16.dp))
+                    SanctuaryPrimaryButton(
+                        text = "Return to Clinical Desk",
+                        onClick = onBack,
+                        containerColor = SanctuaryColors.DoctorPineHeader,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
+            return@Scaffold
+        }
+
+        LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
+                .background(SanctuaryColors.WarmCupCream)
                 .padding(padding)
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+                .padding(horizontal = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // Transfer Progress & Performance Metrics Card
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = UnveilSurface)
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+            // Ephemeral Auto-Wipe Countdown Banner
+            item {
+                Spacer(Modifier.height(4.dp))
+                SanctuaryCard(
+                    modifier = Modifier.fillMaxWidth(),
+                    containerColor = SanctuaryColors.TerracottaWash,
+                    borderColor = SanctuaryColors.TerracottaAlert.copy(alpha = 0.35f)
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            text = if (transferProgress.hasError) "Error: ${transferProgress.statusMessage}" else "Status: ${transferProgress.statusMessage}",
-                            fontWeight = FontWeight.Bold,
-                            color = if (transferProgress.hasError) Color.Red else Color.White,
-                            style = MaterialTheme.typography.bodyMedium
-                        )
-                        Text("${transferProgress.progressPercent.toInt()}%", color = if (transferProgress.hasError) Color.Red else UnveilCyan, fontWeight = FontWeight.Bold)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                Icons.Default.Timer,
+                                null,
+                                tint = SanctuaryColors.TerracottaAlert,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Column {
+                                Text(
+                                    "Auto-Wipe Active",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = SanctuaryColors.TerracottaAlert
+                                )
+                                Text(
+                                    "Zero disk writes · FLAG_SECURE enforced",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = SanctuaryColors.EspressoInk
+                                )
+                            }
+                        }
+                        Surface(
+                            color = SanctuaryColors.OatMilkWhite,
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, SanctuaryColors.TerracottaAlert.copy(alpha = 0.4f))
+                        ) {
+                            Text(
+                                text = countdownFormatted,
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.Bold,
+                                color = SanctuaryColors.TerracottaAlert,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                            )
+                        }
                     }
-                    LinearProgressIndicator(
-                        progress = { transferProgress.progressPercent / 100f },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(8.dp),
-                        color = if (transferProgress.hasError) Color.Red else UnveilCyan,
-                        trackColor = UnveilPrimaryNavy
+
+                    Spacer(Modifier.height(12.dp))
+                    SanctuaryPrimaryButton(
+                        text = "End Appointment & Wipe Now",
+                        onClick = {
+                            viewModel.cancelTransfer()
+                            sessionWipedManually = true
+                        },
+                        icon = Icons.Default.DeleteForever,
+                        containerColor = SanctuaryColors.TerracottaAlert,
+                        modifier = Modifier.fillMaxWidth()
                     )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text("Chunks Received: ${transferProgress.currentChunk} / ${transferProgress.totalChunks}", style = MaterialTheme.typography.bodySmall, color = UnveilLightText)
-                        Text("Total Bytes: ${transferProgress.totalBytesReceived} B", style = MaterialTheme.typography.bodySmall, color = UnveilLightText)
+                }
+            }
+
+            // Live Transport Progress / Waiting State
+            if (transferredData == null) {
+                item {
+                    SanctuaryCard(modifier = Modifier.fillMaxWidth()) {
+                        SanctuarySectionHeader(
+                            title = "Awaiting Patient Push",
+                            subtitle = "Clinic desk is passively listening — zero doctor-pull requests",
+                            trailing = {
+                                SanctuaryPillBadge(
+                                    text = "${transferProgress.progressPercent.toInt()}%",
+                                    containerColor = SanctuaryColors.MintWash,
+                                    contentColor = SanctuaryColors.DoctorPineHeader
+                                )
+                            }
+                        )
+                        Spacer(Modifier.height(12.dp))
+                        LinearProgressIndicator(
+                            progress = { (transferProgress.progressPercent / 100f).coerceIn(0f, 1f) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(6.dp),
+                            color = SanctuaryColors.DoctorPineHeader,
+                            trackColor = SanctuaryColors.SecondaryFoam
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        Text(
+                            text = "Status: ${transferProgress.statusMessage}",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = SanctuaryColors.MochaMuted
+                        )
                     }
-                    Row(
+                }
+            } else {
+                val data = transferredData!!
+                item {
+                    SanctuaryCard(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
+                        borderColor = SanctuaryColors.DoctorPineHeader.copy(alpha = 0.3f)
                     ) {
-                        Text("Speed: ${transferProgress.transferSpeedBytesPerSec.toInt()} B/s", style = MaterialTheme.typography.bodySmall, color = UnveilLightText)
-                        Text("ETA: ${transferProgress.estimatedRemainingSeconds}s", style = MaterialTheme.typography.bodySmall, color = UnveilLightText)
-                    }
-                    if (connectionState is BluetoothConnectionState.Transferring || transferProgress.hasError) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.End
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            TextButton(onClick = { viewModel.cancelTransfer() }) {
-                                Text("Cancel / Retry", color = Color.Red)
-                            }
+                            Text(
+                                text = data.patientProfile["Name"] ?: "Protected Patient Alias",
+                                style = MaterialTheme.typography.headlineMedium,
+                                color = SanctuaryColors.EspressoInk
+                            )
+                            SanctuaryPillBadge(
+                                text = "Ephemeral Packet",
+                                containerColor = SanctuaryColors.MintWash,
+                                contentColor = SanctuaryColors.MatchaSage,
+                                icon = Icons.Default.Lock
+                            )
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            "Session Reference: ${data.sessionRef}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = SanctuaryColors.MochaMuted
+                        )
+                        SanctuaryDivider(modifier = Modifier.padding(vertical = 10.dp))
+
+                        if (data.medicalConditions.isNotEmpty()) {
+                            CategorySectionCard("Presenting & Active Clinical Threads", data.medicalConditions)
+                        }
+                        if (data.aiGeneratedObservations.isNotEmpty()) {
+                            Spacer(Modifier.height(10.dp))
+                            CategorySectionCard("Masked Personal & Contextual Summary", data.aiGeneratedObservations)
                         }
                     }
                 }
             }
 
-            // Transferred Data Display
-            if (transferredData == null) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f),
-                    contentAlignment = Alignment.Center
+            // Trauma-Informed Clinician Prompts
+            item {
+                SanctuaryCard(
+                    modifier = Modifier.fillMaxWidth(),
+                    containerColor = SanctuaryColors.CaramelWash,
+                    borderColor = SanctuaryColors.CaramelWarmth.copy(alpha = 0.3f)
                 ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        CircularProgressIndicator(color = UnveilCyan)
-                        Text("Receiving and validating actual patient records...", color = UnveilLightText)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.Psychology, null, tint = SanctuaryColors.CaramelWarmth)
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            "Trauma-Informed Clinician Prompts",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = SanctuaryColors.EspressoInk
+                        )
                     }
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "• Begin by normalizing biological mind-body links before probing sensitive emotional history.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = SanctuaryColors.EspressoInk
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "• Reassure confidentiality and frame counseling referrals collaboratively.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = SanctuaryColors.EspressoInk
+                    )
                 }
-            } else {
-                val data = transferredData!!
-                val formattedDate = remember(data.timestamp) {
-                    SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date(data.timestamp))
-                }
+            }
 
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    item {
-                        Card(
-                            modifier = Modifier.fillMaxWidth(),
-                            colors = CardDefaults.cardColors(containerColor = UnveilSurface)
-                        ) {
-                            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Text("Session Reference: ${data.sessionRef}", fontWeight = FontWeight.Bold, color = UnveilCyan)
-                                Text("Received & Validated At: $formattedDate", style = MaterialTheme.typography.bodySmall, color = UnveilLightText)
-                                Text("Storage: Temporary Session Storage (Privacy Protected)", style = MaterialTheme.typography.bodySmall, color = UnveilGreen)
-                            }
-                        }
-                    }
-
-                    // 1. Patient Profile
-                    item {
-                        CategorySectionCard(
-                            title = "Patient Profile",
-                            items = data.patientProfile.map { "${it.key}: ${it.value}" }
-                        )
-                    }
-
-                    // 2. Medical Conditions
-                    item {
-                        CategorySectionCard(
-                            title = "Medical Conditions",
-                            items = data.medicalConditions
-                        )
-                    }
-
-                    // 3. Medical History
-                    item {
-                        CategorySectionCard(
-                            title = "Medical History",
-                            items = data.medicalHistory
-                        )
-                    }
-
-                    // 4. Medications
-                    item {
-                        CategorySectionCard(
-                            title = "Medications",
-                            items = data.medications
-                        )
-                    }
-
-                    // 5. Allergies
-                    item {
-                        CategorySectionCard(
-                            title = "Allergies",
-                            items = data.allergies
-                        )
-                    }
-
-                    // 6. Health Reports & Records
-                    item {
-                        CategorySectionCard(
-                            title = "Health Reports & Records",
-                            items = data.healthRecords
-                        )
-                    }
-
-                    // 7. Approved Journal Entries
-                    item {
-                        CategorySectionCard(
-                            title = "Approved Journal Entries",
-                            items = data.approvedJournalEntries
-                        )
-                    }
-
-                    // 8. Previous Consultations
-                    item {
-                        CategorySectionCard(
-                            title = "Previous Consultations",
-                            items = data.previousConsultations
-                        )
-                    }
-
-                    // 9. Patient-Reported Information
-                    item {
-                        CategorySectionCard(
-                            title = "Patient-Reported Information",
-                            items = data.patientReportedInfo.map { "${it.key}: ${it.value}" }
-                        )
-                    }
-
-                    // 10. Existing Medical Records
-                    item {
-                        CategorySectionCard(
-                            title = "Existing Medical Records",
-                            items = data.existingMedicalRecords
-                        )
-                    }
-
-                    // 11. AI-Generated Observations (Explicitly distinguished)
-                    item {
-                        Card(
-                            modifier = Modifier.fillMaxWidth(),
-                            colors = CardDefaults.cardColors(containerColor = Color(0xFF332b00))
-                        ) {
-                            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Icon(Icons.Default.Warning, contentDescription = null, tint = Color(0xFFFFB300))
-                                    Text("AI-Generated Observations", fontWeight = FontWeight.Bold, color = Color(0xFFFFB300))
-                                }
-                                Text("Note: AI-generated observations are assistive insights and do NOT represent confirmed medical facts.", style = MaterialTheme.typography.bodySmall, color = Color.White)
-                                data.aiGeneratedObservations.forEach { obs ->
-                                    Text("• $obs", style = MaterialTheme.typography.bodyMedium, color = Color.White)
-                                }
-                            }
-                        }
-                    }
-
-                    // 12. Doctor-Entered Notes
-                    item {
-                        CategorySectionCard(
-                            title = "Doctor-Entered Notes",
-                            items = data.doctorEnteredNotes.ifEmpty { listOf("No doctor-entered notes in this session.") }
+            // Two-Way Take-Home Plan Composer
+            item {
+                SanctuaryCard(modifier = Modifier.fillMaxWidth()) {
+                    SanctuarySectionHeader(
+                        title = "Two-Way Take-Home Care Plan",
+                        subtitle = "Encrypted summary sent directly back into patient's private vault"
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    OutlinedTextField(
+                        value = biologicalExplanation,
+                        onValueChange = { biologicalExplanation = it },
+                        label = { Text("Biological Explanation (Plain Language)") },
+                        placeholder = { Text("e.g. Hormonal shifts & chronic stress elevate cortisol...") },
+                        modifier = Modifier.fillMaxWidth(),
+                        minLines = 2,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = sanctuaryTextFieldColors(SanctuaryColors.DoctorPineHeader, SanctuaryColors.SecondaryFoam)
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    OutlinedTextField(
+                        value = counselingSuggestion,
+                        onValueChange = { counselingSuggestion = it },
+                        label = { Text("Supportive Counseling / Healing Note") },
+                        placeholder = { Text("Gentle counseling referral without stigma...") },
+                        modifier = Modifier.fillMaxWidth(),
+                        minLines = 2,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = sanctuaryTextFieldColors(SanctuaryColors.DoctorPineHeader, SanctuaryColors.SecondaryFoam)
+                    )
+                    Spacer(Modifier.height(14.dp))
+                    SanctuaryPrimaryButton(
+                        text = if (carePlanSent) "Take-Home Plan Staged / Sent" else "Send Take-Home Plan to Patient",
+                        onClick = {
+                            viewModel.pushTakeHomePlan(
+                                biologicalExplanation = biologicalExplanation,
+                                recommendedFollowUp = "Follow up after next cycle / symptom review.",
+                                counselingReferralNote = counselingSuggestion,
+                                reassuranceNote = "Sharing sensitive history safely is valid and supported."
+                            )
+                            carePlanSent = true
+                        },
+                        icon = Icons.AutoMirrored.Filled.Send,
+                        containerColor = SanctuaryColors.DoctorPineHeader,
+                        enabled = biologicalExplanation.isNotBlank() || counselingSuggestion.isNotBlank(),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (carePlanStatus != null) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            carePlanStatus.orEmpty(),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = SanctuaryColors.MatchaSage
                         )
                     }
                 }
+                Spacer(Modifier.height(24.dp))
             }
         }
     }
@@ -263,24 +421,27 @@ fun PatientTransferScreen(
 
 @Composable
 fun CategorySectionCard(title: String, items: List<String>) {
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = UnveilSurface)
+    SanctuaryTonalCard(
+        containerColor = SanctuaryColors.SecondaryFoam,
+        contentPadding = 12.dp,
+        modifier = Modifier.fillMaxWidth()
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Text(text = title, fontWeight = FontWeight.Bold, color = UnveilCyan, style = MaterialTheme.typography.titleMedium)
-            HorizontalDivider(color = UnveilPrimaryNavy)
-            if (items.isEmpty()) {
-                Text("None available / Not provided", color = UnveilLightText, style = MaterialTheme.typography.bodyMedium)
-            } else {
-                items.forEach { item ->
-                    Text(text = "• $item", color = Color.White, style = MaterialTheme.typography.bodyMedium)
-                }
+        Text(
+            text = title,
+            fontWeight = FontWeight.Bold,
+            color = SanctuaryColors.DoctorPineHeader,
+            style = MaterialTheme.typography.titleMedium
+        )
+        Spacer(Modifier.height(6.dp))
+        if (items.isEmpty()) {
+            Text("None pushed for this session", color = SanctuaryColors.MochaMuted, style = MaterialTheme.typography.bodyMedium)
+        } else {
+            items.forEach { item ->
+                Text(
+                    text = "• $item",
+                    color = SanctuaryColors.EspressoInk,
+                    style = MaterialTheme.typography.bodyMedium
+                )
             }
         }
     }

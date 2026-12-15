@@ -6,6 +6,7 @@ import com.example.unveildoctor.data.security.SecurityManager
 import com.example.unveildoctor.domain.model.Doctor
 import com.example.unveildoctor.domain.repository.DoctorRepository
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.map
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -22,7 +23,7 @@ class DoctorRepositoryImpl @Inject constructor(
             if (existing != null) {
                 return Result.failure(IllegalArgumentException("Email already registered"))
             }
-            val passwordHash = securityManager.hashData(password)
+            val passwordHash = securityManager.hashPassword(password)
             val entity = DoctorEntity(
                 fullName = doctor.fullName,
                 email = doctor.email,
@@ -50,8 +51,7 @@ class DoctorRepositoryImpl @Inject constructor(
         return try {
             val entity = doctorDao.getDoctorByEmail(email)
                 ?: return Result.failure(IllegalArgumentException("Doctor not found with this email"))
-            val passwordHash = securityManager.hashData(password)
-            if (entity.passwordHash != passwordHash) {
+            if (!securityManager.verifyPassword(password, entity.passwordHash)) {
                 return Result.failure(IllegalArgumentException("Invalid password"))
             }
             Result.success(entity.toDomain())
@@ -61,7 +61,7 @@ class DoctorRepositoryImpl @Inject constructor(
     }
 
     override suspend fun getCurrentDoctor(): Doctor? {
-        return null
+        return doctorDao.observeCurrentDoctor().firstOrNull()?.toDomain()
     }
 
     override fun observeCurrentDoctor(): Flow<Doctor?> {
@@ -95,10 +95,10 @@ class DoctorRepositoryImpl @Inject constructor(
     }
 
     override suspend fun logout() {
-        // Local logout
+        // Local session state clears in AuthViewModel
     }
 
-    private fun DoctorEntity.toDomain() = Doctor(
+    private fun DoctorEntity.toDomain(): Doctor = Doctor(
         id = id,
         fullName = fullName,
         email = email,

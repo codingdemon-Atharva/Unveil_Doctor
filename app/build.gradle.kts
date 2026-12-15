@@ -68,10 +68,16 @@ dependencies {
     implementation(libs.androidx.navigation.compose)
     implementation(libs.kotlinx.serialization.json)
 
-    // Room
+    // Room + SQLCipher encrypted SQLite
     implementation(libs.androidx.room.runtime)
     implementation(libs.androidx.room.ktx)
     ksp(libs.androidx.room.compiler)
+    implementation("net.zetetic:sqlcipher-android:${libs.versions.sqlcipher.get()}@aar")
+    implementation(libs.androidx.sqlite)
+
+    // Biometric + QR
+    implementation(libs.androidx.biometric)
+    implementation(libs.zxing.core)
 
     // Hilt
     implementation(libs.hilt.android)

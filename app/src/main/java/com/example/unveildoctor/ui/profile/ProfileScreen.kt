@@ -1,20 +1,40 @@
 package com.example.unveildoctor.ui.profile
 
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.example.unveildoctor.feature.profile.viewmodel.ProfileViewModel
-import com.example.unveildoctor.ui.theme.UnveilCyan
-import com.example.unveildoctor.ui.theme.UnveilGreen
+import com.unveil.core.theme.SanctuaryCard
+import com.unveil.core.theme.SanctuaryColors
+import com.unveil.core.theme.SanctuaryDivider
+import com.unveil.core.theme.SanctuaryPillBadge
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -27,12 +47,13 @@ fun ProfileScreen(
     val doctor = uiState.doctor
 
     Scaffold(
+        containerColor = SanctuaryColors.WarmCupCream,
         topBar = {
             TopAppBar(
-                title = { Text("Doctor Profile") },
+                title = { Text("Clinician Profile", color = SanctuaryColors.EspressoInk, fontWeight = FontWeight.SemiBold) },
                 navigationIcon = {
-                    TextButton(onClick = onBack) {
-                        Text("Back")
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = SanctuaryColors.EspressoInk)
                     }
                 },
                 actions = {
@@ -40,9 +61,10 @@ fun ProfileScreen(
                         viewModel.logout()
                         onLogout()
                     }) {
-                        Text("Logout", color = MaterialTheme.colorScheme.error)
+                        Text("Logout", color = SanctuaryColors.TerracottaAlert, fontWeight = FontWeight.SemiBold)
                     }
-                }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = SanctuaryColors.WarmCupCream)
             )
         }
     ) { padding ->
@@ -50,25 +72,24 @@ fun ProfileScreen(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
+                    .background(SanctuaryColors.WarmCupCream)
                     .padding(padding),
                 contentAlignment = Alignment.Center
             ) {
-                Text("No doctor profile found. Please register or sign in.")
+                Text("No doctor profile found. Please register or sign in.", color = SanctuaryColors.MochaMuted)
             }
         } else {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
+                    .background(SanctuaryColors.WarmCupCream)
                     .padding(padding)
                     .padding(16.dp)
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
-                Card(modifier = Modifier.fillMaxWidth()) {
-                    Column(
-                        modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
+                SanctuaryCard(modifier = Modifier.fillMaxWidth()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -78,20 +99,20 @@ fun ProfileScreen(
                                 text = doctor.fullName,
                                 fontWeight = FontWeight.Bold,
                                 style = MaterialTheme.typography.titleLarge,
-                                color = UnveilCyan
+                                color = SanctuaryColors.DoctorPineHeader
                             )
                             VerificationBadge(status = doctor.verificationStatus)
                         }
-                        HorizontalDivider()
-                        Text(text = "Email: ${doctor.email}")
-                        Text(text = "Mobile: ${doctor.mobileNumber}")
-                        Text(text = "Medical Registration No: ${doctor.medicalRegistrationNumber}")
-                        Text(text = "Qualification: ${doctor.qualification}")
-                        Text(text = "Specialisation: ${doctor.specialisation}")
-                        Text(text = "Experience: ${doctor.yearsOfExperience} years")
-                        Text(text = "Clinic / Hospital: ${doctor.clinicName}")
-                        Text(text = "Address: ${doctor.clinicAddress}, ${doctor.city}, ${doctor.state}")
-                        Text(text = "Consultation Type: ${doctor.consultationType}")
+                        SanctuaryDivider()
+                        ProfileDetailLine("Email", doctor.email)
+                        ProfileDetailLine("Mobile", doctor.mobileNumber)
+                        ProfileDetailLine("Medical Registration No", doctor.medicalRegistrationNumber)
+                        ProfileDetailLine("Qualification", doctor.qualification)
+                        ProfileDetailLine("Specialisation", doctor.specialisation)
+                        ProfileDetailLine("Experience", "${doctor.yearsOfExperience} years")
+                        ProfileDetailLine("Clinic / Hospital", doctor.clinicName)
+                        ProfileDetailLine("Address", "${doctor.clinicAddress}, ${doctor.city}, ${doctor.state}")
+                        ProfileDetailLine("Consultation Type", doctor.consultationType)
                     }
                 }
             }
@@ -100,23 +121,31 @@ fun ProfileScreen(
 }
 
 @Composable
-fun VerificationBadge(status: String) {
-    val (color, text) = when (status) {
-        "VERIFIED" -> UnveilGreen to "VERIFIED"
-        "PENDING" -> Color(0xFFFFC107) to "PENDING"
-        "REJECTED" -> Color(0xFFFF5252) to "REJECTED"
-        else -> Color.Gray to "NOT VERIFIED"
-    }
-    Surface(
-        color = color.copy(alpha = 0.2f),
-        shape = MaterialTheme.shapes.small
+private fun ProfileDetailLine(label: String, value: String) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween
     ) {
+        Text(text = label, style = MaterialTheme.typography.bodyMedium, color = SanctuaryColors.MochaMuted)
         Text(
-            text = text,
-            color = color,
-            fontWeight = FontWeight.Bold,
-            fontSize = 12.sp,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+            text = value.ifBlank { "Not specified" },
+            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+            color = SanctuaryColors.EspressoInk
         )
     }
+}
+
+@Composable
+fun VerificationBadge(status: String) {
+    val (bg, fg, text) = when (status) {
+        "VERIFIED" -> Triple(SanctuaryColors.MintWash, SanctuaryColors.MatchaSage, "VERIFIED")
+        "PENDING" -> Triple(SanctuaryColors.CaramelWash, SanctuaryColors.CaramelWarmth, "PENDING")
+        "REJECTED" -> Triple(SanctuaryColors.TerracottaWash, SanctuaryColors.TerracottaAlert, "REJECTED")
+        else -> Triple(SanctuaryColors.SecondaryFoam, SanctuaryColors.MochaMuted, "NOT VERIFIED")
+    }
+    SanctuaryPillBadge(
+        text = text,
+        containerColor = bg,
+        contentColor = fg
+    )
 }
